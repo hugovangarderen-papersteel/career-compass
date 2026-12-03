@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.0.7 (not released yet)
+## 0.0.8 (not released yet)
+
+- **Update report.** After its quiet update check at launch, the app tells the server which version
+  it runs, whether an update was installed or failed (with the error), and whether it runs from
+  the Applications folder. Hugo sees this in the device list; nothing changes on her screen.
+
+## 0.0.7
 
 Phase 5: the map and polish.
 

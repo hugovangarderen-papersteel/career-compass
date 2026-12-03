@@ -63,6 +63,7 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/check", post(account_check))
         .route("/auth/refresh", post(refresh))
         .route("/me", get(me))
+        .route("/device/report", post(device_report))
         .route("/stark/status", get(stark_status))
         .route("/stark/pairing/{id}/decision", post(stark_decide))
         .route("/stark/devices/{id}/revoke", post(stark_revoke))
@@ -407,6 +408,57 @@ async fn me(State(st): State<AppState>, h: HeaderMap) -> ApiResult<Json<serde_js
         .await?
         .ok_or(ApiError::Unauthorized)?;
     Ok(Json(json!({ "email": u.email, "role": u.role, "is_test": u.is_test })))
+}
+
+// ---------- her app's update report ----------
+
+/// Longest update error kept; the updater's messages are short, this only bounds the row.
+pub const MAX_UPDATE_ERROR: usize = 500;
+
+#[derive(Deserialize)]
+pub struct DeviceReport {
+    pub version: String,
+    /// `none`, `installed` or `error`.
+    pub update_status: String,
+    pub update_error: Option<String>,
+    pub in_applications: bool,
+}
+
+/// Device token only (no session): the app reports right after its quiet update check at
+/// launch, before she logs in. Holds the version, the update outcome and the install place.
+async fn device_report(
+    State(st): State<AppState>,
+    h: HeaderMap,
+    Json(r): Json<DeviceReport>,
+) -> ApiResult<Json<Value>> {
+    let dev = device_from_headers(&st, &h).await?;
+    let version = r.version.trim();
+    if version.is_empty() || version.chars().count() > 32 {
+        return Err(ApiError::BadRequest("version"));
+    }
+    if !matches!(r.update_status.as_str(), "none" | "installed" | "error") {
+        return Err(ApiError::BadRequest("update_status"));
+    }
+    let err: Option<String> = r
+        .update_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| e.chars().take(MAX_UPDATE_ERROR).collect());
+    if !cc_db::report_device(
+        &st.pool,
+        dev,
+        version,
+        &r.update_status,
+        err.as_deref(),
+        r.in_applications,
+    )
+    .await?
+    {
+        return Err(ApiError::DeviceRejected);
+    }
+    tracing::info!(%dev, version, status = %r.update_status, in_applications = r.in_applications, "device report");
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- STARK ----------
