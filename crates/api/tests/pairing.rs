@@ -282,3 +282,75 @@ async fn guards(pool: PgPool) {
     let (_, s) = call(&app, "GET", "/stark/status", &[(h, &v)], None).await;
     assert_eq!(s["level"], "red");
 }
+
+#[sqlx::test(migrations = "../db/migrations")]
+async fn device_report(pool: PgPool) {
+    let app = app(pool);
+    let k = key();
+    let (id, _) = request(&app, &k).await;
+    assert_eq!(decide(&app, &id, true).await, StatusCode::OK);
+    let token = claim(&app, &k, &id).await.1["device_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dt = ("x-device-token", token.as_str());
+    let report = json!({
+        "version": "0.0.8",
+        "update_status": "error",
+        "update_error": "x".repeat(600),
+        "in_applications": false,
+    });
+
+    // No token, or a wrong one: refused, nothing stored.
+    let (c, v) = call(&app, "POST", "/device/report", &[], Some(report.clone())).await;
+    assert_eq!(
+        (c, v["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("device_rejected"))
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/device/report",
+            &[("x-device-token", "nope")],
+            Some(report.clone())
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (h, a) = admin();
+    let s = call(&app, "GET", "/stark/status", &[(h, &a)], None).await.1;
+    assert_eq!(s["devices"][0]["app_version"], Value::Null);
+
+    // An unknown outcome is refused.
+    let mut bad = report.clone();
+    bad["update_status"] = json!("maybe");
+    assert_eq!(
+        call(&app, "POST", "/device/report", &[dt], Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // With its token the row is updated; the error is cut to 500 characters.
+    let (c, v) = call(&app, "POST", "/device/report", &[dt], Some(report)).await;
+    assert_eq!(c, StatusCode::OK, "{v}");
+    let d = &call(&app, "GET", "/stark/status", &[(h, &a)], None).await.1["devices"][0];
+    assert_eq!(d["app_version"], "0.0.8");
+    assert_eq!(d["update_status"], "error");
+    assert_eq!(d["update_error"].as_str().unwrap().chars().count(), 500);
+    assert_eq!(d["in_applications"], false);
+    assert!(d["update_at"].is_string());
+
+    // A later clean run clears the error.
+    let ok = json!({ "version": "0.0.8", "update_status": "none", "in_applications": true });
+    assert_eq!(
+        call(&app, "POST", "/device/report", &[dt], Some(ok)).await.0,
+        StatusCode::OK
+    );
+    let d = &call(&app, "GET", "/stark/status", &[(h, &a)], None).await.1["devices"][0];
+    assert_eq!(
+        (d["update_status"].as_str(), d["in_applications"].as_bool()),
+        (Some("none"), Some(true))
+    );
+    assert_eq!(d["update_error"], Value::Null);
+}

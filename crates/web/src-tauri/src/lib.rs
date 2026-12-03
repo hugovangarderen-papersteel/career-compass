@@ -287,12 +287,67 @@ async fn api(
 /// Quiet update at launch: a newer PUBLISHED release is downloaded and installed in the
 /// background and takes effect the next time she opens the app. No prompt, no nudge.
 /// Signed with the updater key; an unsigned or tampered bundle is refused by the plugin.
+/// The outcome goes to the server (version, result, error, install place) so a Mac that
+/// fails to update is visible to Hugo; she never sees any of it.
 async fn quiet_update(app: tauri::AppHandle) {
     use tauri_plugin_updater::UpdaterExt;
-    let Ok(updater) = app.updater() else { return };
-    if let Ok(Some(update)) = updater.check().await {
-        let _ = update.download_and_install(|_, _| {}, || {}).await;
+    let outcome: Result<bool, String> = async {
+        let updater = app.updater().map_err(|e| e.to_string())?;
+        match updater.check().await.map_err(|e| e.to_string())? {
+            Some(update) => {
+                update
+                    .download_and_install(|_, _| {}, || {})
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
+    .await;
+    let (status, error) = match &outcome {
+        Ok(true) => ("installed", None),
+        Ok(false) => ("none", None),
+        Err(e) => ("error", Some(without_home(e))),
+    };
+    let exe = std::env::current_exe().unwrap_or_default();
+    let version = app.package_info().version.to_string();
+    if let Err(e) = report_update(&version, status, error, in_applications(&exe)).await {
+        eprintln!("update report not sent: {e}");
+    }
+}
+
+/// True when the app runs from /Applications itself. A copy started from Downloads or a
+/// disk image runs translocated (a read-only random path) and can never update itself.
+fn in_applications(exe: &std::path::Path) -> bool {
+    let p = exe.to_string_lossy();
+    p.starts_with("/Applications/") && !p.contains("AppTranslocation")
+}
+
+/// Her home folder carries her account name; the report keeps only the rest of a path.
+fn without_home(text: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if home.len() > 1 => text.replace(&home, "~"),
+        _ => text.to_string(),
+    }
+}
+
+/// Best effort: an unpaired Mac has no token and sends nothing; any failure is only logged.
+async fn report_update(version: &str, status: &str, error: Option<String>, in_apps: bool) -> Result<(), String> {
+    let req = reqwest::Client::new()
+        .post(format!("{API}/device/report"))
+        .header("x-device-token", device_token()?)
+        .json(&json!({
+            "version": version,
+            "update_status": status,
+            "update_error": error,
+            "in_applications": in_apps,
+        }));
+    let (code, body) = send(req).await?;
+    if !(200..300).contains(&code) {
+        return Err(server_error(&body));
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -322,6 +377,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn in_applications_only_when_not_translocated() {
+        use std::path::Path;
+        let ok = "/Applications/Career Compass.app/Contents/MacOS/career-compass";
+        assert!(super::in_applications(Path::new(ok)));
+        let dl = "/Users/x/Downloads/Career Compass.app/Contents/MacOS/career-compass";
+        assert!(!super::in_applications(Path::new(dl)));
+        let tr = "/private/var/folders/ab/T/AppTranslocation/1234/d/Career Compass.app/Contents/MacOS/cc";
+        assert!(!super::in_applications(Path::new(tr)));
+    }
+
     #[test]
     fn api_reaches_only_her_intake() {
         assert!(super::allowed("POST", "/intake/message"));

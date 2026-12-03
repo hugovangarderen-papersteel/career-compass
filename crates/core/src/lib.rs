@@ -143,6 +143,13 @@ pub struct DeviceSummary {
     pub label: String,
     pub status: DeviceStatus,
     pub last_seen: Option<chrono::DateTime<chrono::Utc>>,
+    /// Her app's last report (v0.0.8+): running version, quiet-update outcome
+    /// (`none` / `installed` / `error`), the error text, when, and whether it runs from /Applications.
+    pub app_version: Option<String>,
+    pub update_status: Option<String>,
+    pub update_error: Option<String>,
+    pub update_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub in_applications: Option<bool>,
 }
 
 /// Who a model call is for. Her own work may run to 110 % of the cap so a conversation

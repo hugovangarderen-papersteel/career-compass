@@ -195,7 +195,7 @@ pub async fn pending_pairings(pool: &PgPool) -> Result<Vec<PendingPairing>, Erro
 
 pub async fn devices(pool: &PgPool) -> Result<Vec<DeviceSummary>, Error> {
     let rows = sqlx::query(
-        "SELECT id, label, status, last_seen FROM devices WHERE status IN ('approved', 'revoked') ORDER BY created_at",
+        "SELECT id, label, status, last_seen, app_version, update_status, update_error, update_at, in_applications          FROM devices WHERE status IN ('approved', 'revoked') ORDER BY created_at",
     )
     .fetch_all(pool)
     .await?;
@@ -206,8 +206,35 @@ pub async fn devices(pool: &PgPool) -> Result<Vec<DeviceSummary>, Error> {
             label: r.get("label"),
             status: DeviceStatus::parse(r.get::<&str, _>("status")).unwrap_or(DeviceStatus::Revoked),
             last_seen: r.get("last_seen"),
+            app_version: r.get("app_version"),
+            update_status: r.get("update_status"),
+            update_error: r.get("update_error"),
+            update_at: r.get("update_at"),
+            in_applications: r.get("in_applications"),
         })
         .collect())
+}
+
+/// Her app's report after its quiet update check. Returns false when the device is not approved.
+pub async fn report_device(
+    pool: &PgPool,
+    id: Uuid,
+    app_version: &str,
+    update_status: &str,
+    update_error: Option<&str>,
+    in_applications: bool,
+) -> Result<bool, Error> {
+    let r = sqlx::query(
+        "UPDATE devices SET app_version = $2, update_status = $3, update_error = $4, update_at = now(),          in_applications = $5 WHERE id = $1 AND status = 'approved'",
+    )
+    .bind(id)
+    .bind(app_version)
+    .bind(update_status)
+    .bind(update_error)
+    .bind(in_applications)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected() == 1)
 }
 
 // ---------- cost ----------
