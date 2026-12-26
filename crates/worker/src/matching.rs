@@ -420,7 +420,8 @@ impl Worker {
                 },
                 "required": ["skills", "skills_reason", "mission", "mission_reason", "anti_pref_hit", "working_language"],
             }),
-            max_tokens: 400,
+            // Two reasons written to her as "you" run past 400; a cut-off answer scored the company 0.
+            max_tokens: 1_000,
         };
         let spent = cc_db::month_spend(&self.pool).await?;
         let cap = cc_db::cap_eur(&self.pool).await?;
