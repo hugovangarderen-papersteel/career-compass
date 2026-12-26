@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use cc_core::company::{parse_date, strength};
 use cc_core::matching::{
     derive_config, fit, hard_filter, next_digest_at, penalty, pick_digest, pref_score, role_score, why_now_score, Axis,
-    Candidate, Config, Thumb, AXES,
+    Candidate, Config, Thumb, AXES, DIGEST_SIZE,
 };
 use cc_core::profile::Profile;
 use cc_core::{may_spend, Lane};
@@ -17,7 +17,7 @@ use cc_llm::{LlmError, Model, Msg, Role, ToolRequest};
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::Worker;
@@ -28,6 +28,101 @@ const PURPOSE: &str = "matching";
 
 /// What one job ended as: `Some(retry_at)` with a reason to try again, refund for the cap.
 type End = (Option<String>, Option<chrono::DateTime<Utc>>, bool);
+
+/// Ten companies she has not seen yet, each with its strongest signal and source when it has
+/// one: a new week, or (`more`) added to the week she is looking at. Returns how many came.
+pub async fn add_picks(pool: &PgPool, user: Uuid, more: bool) -> Result<usize, sqlx::Error> {
+    let rows = sqlx::query(
+            "SELECT f.company_id, f.score, f.axes, c.name, c.subsector FROM fit_scores f JOIN companies c ON c.id = f.company_id \
+             WHERE f.user_id = $1 AND NOT EXISTS (SELECT 1 FROM pipeline_items p \
+             WHERE p.user_id = f.user_id AND p.company_id = f.company_id AND p.last_sent_at IS NOT NULL) \
+             AND NOT EXISTS (SELECT 1 FROM digests d WHERE d.user_id = f.user_id \
+             AND d.items @> jsonb_build_array(jsonb_build_object('company_id', f.company_id)))",
+        )
+        .bind(user)
+        .fetch_all(pool)
+        .await?;
+    let today = Utc::now().date_naive();
+    let mut cands = Vec::new();
+    let mut best: HashMap<Uuid, Value> = HashMap::new();
+    for r in &rows {
+        let id: Uuid = r.get("company_id");
+        let sig = sqlx::query("SELECT kind, dated, detail, source_url FROM signals WHERE company_id = $1")
+            .bind(id)
+            .fetch_all(pool)
+            .await?;
+        let strongest = sig
+            .iter()
+            .filter_map(|s| {
+                let d = parse_date(s.get("dated"))?;
+                Some((strength(s.get("kind"), d, today), d, s))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        let newest = sig.iter().filter_map(|s| parse_date(s.get("dated"))).max();
+        let score: Option<f64> = r.get("score");
+        cands.push(Candidate {
+            id,
+            score: score.unwrap_or(0.0),
+            subsector: r.get("subsector"),
+            newest_signal: newest,
+            out: score.is_none(),
+        });
+        let axes: Value = r.get("axes");
+        let reason = |k: &str| {
+            axes["axes"]
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["axis"] == k))
+                .map_or(Value::Null, |x| x["reason"].clone())
+        };
+        let signal = strongest.map_or(Value::Null, |(_, _, s)| {
+            json!({"kind": s.get::<String, _>("kind"), "dated": s.get::<String, _>("dated"),
+                       "detail": s.get::<String, _>("detail"), "source_url": s.get::<String, _>("source_url")})
+        });
+        best.insert(
+            id,
+            json!({
+                "company_id": id,
+                "name": r.get::<String, _>("name"),
+                "score": score.map(|x| x.round()),
+                "why_her": reason("skills"),
+                "why_them": reason("mission"),
+                "why_now": signal["detail"],
+                "signal": signal,
+            }),
+        );
+    }
+    let items: Vec<Value> = pick_digest(&cands, today, DIGEST_SIZE)
+        .into_iter()
+        .filter_map(|id| best.remove(&id))
+        .collect();
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let n = items.len();
+    let latest: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM digests WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1")
+            .bind(user)
+            .fetch_optional(pool)
+            .await?;
+    match latest.filter(|_| more) {
+        Some(id) => {
+            sqlx::query("UPDATE digests SET items = items || $2 WHERE id = $1")
+                .bind(id)
+                .bind(json!(items))
+                .execute(pool)
+                .await?;
+        }
+        None => {
+            sqlx::query("INSERT INTO digests (id, user_id, items) VALUES ($1, $2, $3)")
+                .bind(Uuid::new_v4())
+                .bind(user)
+                .bind(json!(items))
+                .execute(pool)
+                .await?;
+        }
+    }
+    Ok(n)
+}
 
 impl Worker {
     pub(crate) async fn handle_match(&self, job: &cc_db::Job) -> Result<(), sqlx::Error> {
@@ -295,81 +390,9 @@ impl Worker {
             .fetch_one(&self.pool)
             .await?;
         if digest || !has_digest {
-            self.build_digest(user).await?;
+            add_picks(&self.pool, user, false).await?;
         }
         Ok((None, None, false))
-    }
-
-    /// Spec §6: five companies, each with its strongest fresh signal and its source.
-    async fn build_digest(&self, user: Uuid) -> Result<(), sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT f.company_id, f.score, f.axes, c.name, c.subsector FROM fit_scores f JOIN companies c ON c.id = f.company_id \
-             WHERE f.user_id = $1 AND NOT EXISTS (SELECT 1 FROM pipeline_items p \
-             WHERE p.user_id = f.user_id AND p.company_id = f.company_id AND p.last_sent_at IS NOT NULL)",
-        )
-        .bind(user)
-        .fetch_all(&self.pool)
-        .await?;
-        let today = Utc::now().date_naive();
-        let mut cands = Vec::new();
-        let mut best: HashMap<Uuid, Value> = HashMap::new();
-        for r in &rows {
-            let id: Uuid = r.get("company_id");
-            let sig = sqlx::query("SELECT kind, dated, detail, source_url FROM signals WHERE company_id = $1")
-                .bind(id)
-                .fetch_all(&self.pool)
-                .await?;
-            let strongest = sig
-                .iter()
-                .filter_map(|s| {
-                    let d = parse_date(s.get("dated"))?;
-                    Some((strength(s.get("kind"), d, today), d, s))
-                })
-                .max_by(|a, b| a.0.total_cmp(&b.0));
-            let newest = sig.iter().filter_map(|s| parse_date(s.get("dated"))).max();
-            let score: Option<f64> = r.get("score");
-            cands.push(Candidate {
-                id,
-                score: score.unwrap_or(0.0),
-                subsector: r.get("subsector"),
-                newest_signal: newest,
-                out: score.is_none(),
-            });
-            if let Some((_, _, s)) = strongest {
-                let axes: Value = r.get("axes");
-                let reason = |k: &str| {
-                    axes["axes"]
-                        .as_array()
-                        .and_then(|a| a.iter().find(|x| x["axis"] == k))
-                        .map_or(Value::Null, |x| x["reason"].clone())
-                };
-                let detail: String = s.get("detail");
-                best.insert(
-                    id,
-                    json!({
-                        "company_id": id,
-                        "name": r.get::<String, _>("name"),
-                        "score": score.map(|x| x.round()),
-                        "why_her": reason("skills"),
-                        "why_them": reason("mission"),
-                        "why_now": detail,
-                        "signal": {"kind": s.get::<String, _>("kind"), "dated": s.get::<String, _>("dated"),
-                                   "detail": detail, "source_url": s.get::<String, _>("source_url")},
-                    }),
-                );
-            }
-        }
-        let items: Vec<Value> = pick_digest(&cands, today)
-            .into_iter()
-            .filter_map(|id| best.remove(&id))
-            .collect();
-        sqlx::query("INSERT INTO digests (id, user_id, items) VALUES ($1, $2, $3)")
-            .bind(Uuid::new_v4())
-            .bind(user)
-            .bind(json!(items))
-            .execute(&self.pool)
-            .await?;
-        Ok(())
     }
 
     /// One Haiku call: skills and mission, each 0–1 with one sentence. `Err(None)` is the cap.

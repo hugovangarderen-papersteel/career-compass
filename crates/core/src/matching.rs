@@ -1,6 +1,8 @@
 //! The profile engine (spec §6, Phase 3): her approved profile becomes a config (weights and
 //! hard filters), each company gets a 0–100 fit score with a reason per axis, and the weekly
-//! digest picks five. All pure code; the one model judgement (skills, mission) comes in as input.
+//! digest picks ten. All pure code; the one model judgement (skills, mission) comes in as input.
+
+use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc, Weekday};
 use serde::{Deserialize, Serialize};
@@ -19,7 +21,7 @@ pub const DEFAULT_TRAVEL_MIN: u32 = 90;
 /// A matching soft penalty costs this many points, at most `MAX_PENALTY` together.
 pub const PENALTY_POINTS: f64 = 5.0;
 pub const MAX_PENALTY: f64 = 15.0;
-pub const DIGEST_SIZE: usize = 5;
+pub const DIGEST_SIZE: usize = 10;
 pub const DIGEST_SIGNAL_DAYS: i64 = 60;
 pub const DIGEST_PER_SUBSECTOR: usize = 2;
 
@@ -259,33 +261,36 @@ pub struct Candidate {
     pub subsector: Option<String>,
     /// Date of its newest why-now signal.
     pub newest_signal: Option<NaiveDate>,
-    /// Excluded by a hard filter, dismissed or already contacted.
+    /// Excluded by a hard filter, dismissed, already contacted or shown to her before.
     pub out: bool,
 }
 
-/// Spec §6: the top scores, each with a why-now signal from the last 60 days, at most two
-/// from one sub-sector (an unknown sub-sector is one group), none excluded. Up to five.
-pub fn pick_digest(cands: &[Candidate], today: NaiveDate) -> Vec<Uuid> {
-    let mut c: Vec<&Candidate> = cands
-        .iter()
-        .filter(|c| !c.out)
-        .filter(|c| {
-            c.newest_signal
-                .is_some_and(|d| (today - d).num_days() <= DIGEST_SIGNAL_DAYS)
-        })
-        .collect();
+/// The next `n` companies for her, best first. The ones with a why-now signal from the last 60
+/// days lead (at most two from one sub-sector; an unknown sub-sector is one group), then the
+/// best of the rest. Nothing excluded.
+pub fn pick_digest(cands: &[Candidate], today: NaiveDate, n: usize) -> Vec<Uuid> {
+    let mut c: Vec<&Candidate> = cands.iter().filter(|c| !c.out).collect();
     c.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut picked: Vec<(Uuid, String)> = Vec::new();
+    let fresh = |c: &Candidate| {
+        c.newest_signal
+            .is_some_and(|d| (today - d).num_days() <= DIGEST_SIGNAL_DAYS)
+    };
+    let mut per: HashMap<String, usize> = HashMap::new();
+    let (mut picked, mut rest) = (Vec::new(), Vec::new());
     for x in c {
-        let group = x.subsector.clone().unwrap_or_default().to_lowercase();
-        if picked.iter().filter(|p| p.1 == group).count() < DIGEST_PER_SUBSECTOR {
-            picked.push((x.id, group));
-        }
-        if picked.len() == DIGEST_SIZE {
-            break;
+        let group = per
+            .entry(x.subsector.clone().unwrap_or_default().to_lowercase())
+            .or_default();
+        if fresh(x) && *group < DIGEST_PER_SUBSECTOR {
+            *group += 1;
+            picked.push(x.id);
+        } else {
+            rest.push(x.id);
         }
     }
-    picked.into_iter().map(|p| p.0).collect()
+    picked.extend(rest);
+    picked.truncate(n);
+    picked
 }
 
 /// Amsterdam's offset from UTC in hours on this instant (EU rule: summer time from the last
@@ -513,9 +518,11 @@ mod tests {
             c(9, 50.0, "other", fresh, false),
             c(10, 95.0, "other", None, false), // no signal at all
         ];
-        let ids: Vec<u128> = pick_digest(&cands, today).iter().map(|u| u.as_u128()).collect();
+        let ids: Vec<u128> = pick_digest(&cands, today, 5).iter().map(|u| u.as_u128()).collect();
         assert_eq!(ids, vec![3, 4, 6, 7, 8]);
-        assert!(pick_digest(&cands[..2], today).is_empty());
+        // Ten asked: the fresh ones first, then the best of the rest; never the excluded one.
+        let ids: Vec<u128> = pick_digest(&cands, today, 10).iter().map(|u| u.as_u128()).collect();
+        assert_eq!(ids, vec![3, 4, 6, 7, 8, 9, 2, 10, 5]);
     }
 
     #[test]

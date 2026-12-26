@@ -75,13 +75,13 @@ fn progress_of(s: &IntakeSession) -> Progress {
 
 async fn view(st: &AppState, user: &cc_db::User) -> ApiResult<Json<Value>> {
     let session = cc_db::current_session(&st.pool, user.id).await?;
-    let (status, phase, covered, turns) = match &session {
+    let (status, phase, done, turns) = match &session {
         Some(s) => {
             let p = progress_of(s);
             let t = cc_db::turns(&st.pool, s.id).await?;
-            (s.status.clone(), p.phase, p.covered(), t)
+            (s.status.clone(), p.phase, p.done, t)
         }
-        None => ("none".to_string(), 1, 0, vec![]),
+        None => ("none".to_string(), 1, vec![], vec![]),
     };
     let profile = cc_db::latest_profile(&st.pool, user.id).await?;
     let pending_facts = cc_db::document_facts(&st.pool, user.id)
@@ -93,8 +93,9 @@ async fn view(st: &AppState, user: &cc_db::User) -> ApiResult<Json<Value>> {
         "status": status,
         "phase": phase,
         "phase_name": profile::phase_name(phase),
-        "covered": covered,
-        "total": PHASES,
+        "covered": done.len(),
+        "ready": phase == PHASES,
+        "topics": (1..PHASES).map(|t| json!({"name": profile::phase_name(t), "clear": done.contains(&t)})).collect::<Vec<_>>(),
         "turns": turns.iter().map(|t| json!({"seq": t.seq, "speaker": t.speaker, "phase": t.phase, "text": t.text})).collect::<Vec<_>>(),
         "profile": profile.map(|p| json!({"version": p.version, "status": p.status, "data": p.data})),
         "sections": SECTIONS.iter().map(|s| json!({"key": s.0, "title": s.1, "fields": s.2})).collect::<Vec<_>>(),
@@ -218,10 +219,16 @@ fn valid_ids(turns: &[Turn], doc_ids: &[String]) -> HashSet<String> {
 }
 
 fn kompas_request(turns: &[Turn], p: &Progress, docs: &str) -> ToolRequest {
-    let done = if p.done.is_empty() {
-        "none yet".to_string()
-    } else {
-        p.done.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")
+    let list = |clear: bool| {
+        let names: Vec<String> = (1..PHASES)
+            .filter(|t| p.done.contains(t) == clear)
+            .map(|t| format!("{t} {}", profile::phase_name(t)))
+            .collect();
+        if names.is_empty() {
+            "nothing".to_string()
+        } else {
+            names.join(", ")
+        }
     };
     let docs = if docs.is_empty() {
         "She has not shared any documents (yet).".to_string()
@@ -232,9 +239,9 @@ fn kompas_request(turns: &[Turn], p: &Progress, docs: &str) -> ToolRequest {
         model: Model::Sonnet,
         system_static: KOMPAS.to_string(),
         system_dynamic: format!(
-            "## Where the conversation is now\nCurrent phase: {} ({}). Phases covered: {done}.\n\n{docs}",
-            p.phase,
-            profile::phase_name(p.phase)
+            "## What you know so far (for you only, never mention it)\nClear already: {}.\nStill to discover, whenever it comes up: {}.\n\n{docs}",
+            list(true),
+            list(false)
         ),
         messages: turns
             .iter()
@@ -248,25 +255,29 @@ fn kompas_request(turns: &[Turn], p: &Progress, docs: &str) -> ToolRequest {
             })
             .collect(),
         tool_name: "kompas_turn".into(),
-        tool_description: "Your next message to her, and whether the current phase is now covered enough.".into(),
+        tool_description: "What you say to her, and which things are clear to you by now.".into(),
         tool_schema: json!({
             "type": "object",
             "properties": {
-                "message": {"type": "string", "description": "Your message to her: short, warm, one question."},
-                "phase_complete": {"type": "boolean", "description": "true if the current phase is covered enough with this answer."}
+                "message": {"type": "string", "description": "What you say to her: it answers what she just said, short and warm, with at most one question."},
+                "clear_topics": {"type": "array", "items": {"type": "integer"}, "description": "Numbers 1 to 7 of the things that are clear now, from the whole conversation."}
             },
-            "required": ["message", "phase_complete"]
+            "required": ["message", "clear_topics"]
         }),
         max_tokens: 1_500,
     }
 }
 
-fn kompas_message(v: &Value) -> ApiResult<(String, bool)> {
+fn kompas_message(v: &Value) -> ApiResult<(String, Vec<u64>)> {
     let msg = v["message"].as_str().map(str::trim).unwrap_or_default();
     if msg.is_empty() {
         return Err(ApiError::Unavailable("kompas_offline"));
     }
-    Ok((msg.to_string(), v["phase_complete"].as_bool().unwrap_or(false)))
+    let clear = v["clear_topics"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default();
+    Ok((msg.to_string(), clear))
 }
 
 // ---------- the conversation ----------
@@ -315,8 +326,8 @@ async fn message(State(st): State<AppState>, h: HeaderMap, Json(b): Json<Say>) -
     let mut p = progress_of(&s);
     let (docs, _) = confirmed_docs(&st, user.id, DOCS_IN_CHAT).await?;
     let v = ask(&st, &user, &kompas_request(&turns, &p, &docs)).await?;
-    let (msg, phase_complete) = kompas_message(&v)?;
-    p.advance(phase_complete);
+    let (msg, clear) = kompas_message(&v)?;
+    p.cover(clear);
     s.phase = p.phase as i16;
     s.phases_done = p.done.iter().map(|d| *d as i16).collect();
     cc_db::add_turn(&st.pool, s.id, "kompas", s.phase, &msg).await?;

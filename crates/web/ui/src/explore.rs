@@ -202,12 +202,12 @@ fn forms(r: &Value) -> String {
     }
 }
 
-fn ranked_ids(v: &Value) -> Vec<String> {
+pub(crate) fn ranked_ids(v: &Value) -> Vec<String> {
     items(&v["rows"]).iter().map(|r| s(&r["id"])).collect()
 }
 
 /// Saves her whole ranking, then reloads what depends on it.
-fn save_ranking(ids: Vec<String>, done: impl Fn() + 'static, fail: impl Fn(String) + 'static) {
+pub(crate) fn save_ranking(ids: Vec<String>, done: impl Fn() + 'static, fail: impl Fn(String) + 'static) {
     spawn_local(async move {
         match api("POST", "/matching/ranking", Some(json!({ "company_ids": ids }))).await {
             Ok(_) => done(),
@@ -286,7 +286,7 @@ pub fn CompanyGrid(set_screen: WriteSignal<Screen>) -> impl IntoView {
                                             <td>{fit(&r)}</td>
                                             <td>
                                                 <button class="secondary small" on:click=move |_| toggle(id.clone())>
-                                                    {move || if mine.get().contains(&id2) { "In my ranking ✓" } else { "Add to my ranking" }}
+                                                    {move || if mine.get().contains(&id2) { "On my list ✓" } else { "Add to my list" }}
                                                 </button>
                                             </td>
                                         </tr>
@@ -331,7 +331,7 @@ pub fn MapPage(set_screen: WriteSignal<Screen>) -> impl IntoView {
         map_show("cc-map", &Value::from(pts).to_string());
     });
     view! {
-        <h1>"Map"</h1>
+        <h1>"Street map"</h1>
         {move || note.get().map(|n| view! { <p class="meta">{n}</p> })}
         {move || {
             let x = data.get();
@@ -367,12 +367,18 @@ pub fn MapPage(set_screen: WriteSignal<Screen>) -> impl IntoView {
     }
 }
 
-/// Her own ranking: the companies she picked, in her order.
+/// Her own companies: the ones she kept, in her order, with what she liked about them.
 #[component]
-pub fn Ranking(set_screen: WriteSignal<Screen>) -> impl IntoView {
+pub fn Ranking(
+    set_screen: WriteSignal<Screen>,
+    /// Opens "Write to them" with this company picked.
+    #[prop(into)]
+    write: Callback<String>,
+) -> impl IntoView {
     let note = RwSignal::new(None::<String>);
     let fail = failer(set_screen, note);
     let v = RwSignal::new(Value::Null);
+    crate::stage::show(json!({"view": "off"}));
     let load = move || {
         spawn_local(async move {
             match api("GET", "/matching/ranking", None).await {
@@ -383,6 +389,14 @@ pub fn Ranking(set_screen: WriteSignal<Screen>) -> impl IntoView {
     };
     load();
     // Moves one company by `by` places (or removes it with `None`) and saves the whole list.
+    let jot = move |id: String, text: String| {
+        spawn_local(async move {
+            match api("POST", "/matching/note", Some(json!({"company_id": id, "note": text}))).await {
+                Ok(_) => note.set(Some("Your note is saved.".into())),
+                Err(e) => fail(e),
+            }
+        })
+    };
     let change = move |i: usize, by: Option<isize>| {
         let mut ids = ranked_ids(&v.get());
         match by {
@@ -400,7 +414,7 @@ pub fn Ranking(set_screen: WriteSignal<Screen>) -> impl IntoView {
         save_ranking(ids, load, fail);
     };
     view! {
-        <h1>"My ranking"</h1>
+        <h1>"My list"</h1>
         {move || note.get().map(|n| view! { <p class="meta">{n}</p> })}
         {move || {
             let x = v.get();
@@ -413,34 +427,55 @@ pub fn Ranking(set_screen: WriteSignal<Screen>) -> impl IntoView {
             let rows = items(&x["rows"]);
             if rows.is_empty() {
                 return view! { <div class="card"><p>
-                    "Your ranking is empty. Under Companies, choose \"Add to my ranking\" for the ones you like most; \
-                     they appear here, and you can put them in your own order."
+                    "Your list is empty. Keep the companies you like most; they appear here, and you can put them in your own order."
                 </p></div> }
                 .into_any();
             }
             let n = rows.len();
             view! {
                 <div class="card">
-                    <p class="meta">"Your own order. It is saved straight away and comes first in the company list."</p>
-                    {rows.into_iter().enumerate().map(|(i, r)| view! {
+                    <p class="meta">"The companies you like, in your own order. Everything is saved straight away."</p>
+                    {rows.into_iter().enumerate().map(|(i, r)| {
+                        let id = s(&r["id"]);
+                        let hers = s(&x["notes"][&id]);
+                        let (jot_id, write_id) = (id.clone(), id);
+                        view! {
                         <div class="row rank">
                             <span class="pos">{i + 1}</span>
                             <span class="grow">
                                 <strong>{s(&r["name"])}</strong>
-                                <span class="meta">{format!(" · {} · {} · fit {}", code_nl(&s(&r["sector"])), travel(&r), fit(&r))}</span>
+                                <span class="meta">{where_what(&r)}</span>
                             </span>
+                            <button class="small" on:click=move |_| write.run(write_id.clone())>"Write to them"</button>
                             <button class="secondary small" disabled=i == 0 on:click=move |_| change(i, Some(-1))
                                 aria-label="Move up">"Up"</button>
                             <button class="secondary small" disabled=i + 1 == n on:click=move |_| change(i, Some(1))
                                 aria-label="Move down">"Down"</button>
                             <button class="link" on:click=move |_| change(i, None)>"Remove"</button>
+                            <textarea rows="2" aria-label=format!("What you like about {}", s(&r["name"]))
+                                placeholder="What do you like about them?"
+                                on:change=move |ev| jot(jot_id.clone(), event_target_value(&ev))>{hers}</textarea>
                         </div>
+                        }
                     }).collect_view()}
                 </div>
             }
             .into_any()
         }}
     }
+}
+
+/// "Care technology in Utrecht, 20 minutes": only what is known.
+fn where_what(r: &Value) -> String {
+    let mut out = code_nl(&s(&r["sector"]));
+    let city = s(&r["city"]);
+    if !city.is_empty() {
+        out += &format!(" in {city}");
+    }
+    if let Some(m) = r["travel_min"].as_u64() {
+        out += &format!(", {m} minutes by car");
+    }
+    out.trim().to_string()
 }
 
 fn kind_label(k: &str) -> &'static str {
@@ -470,7 +505,7 @@ pub fn Stories(set_screen: WriteSignal<Screen>) -> impl IntoView {
         }
     });
     view! {
-        <h1>"Stories & media"</h1>
+        <h1>"News & stories"</h1>
         {move || note.get().map(|n| view! { <p class="meta">{n}</p> })}
         {move || {
             let x = v.get();

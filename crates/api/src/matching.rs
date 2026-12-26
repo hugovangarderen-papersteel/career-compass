@@ -1,4 +1,4 @@
-//! Matching (Phase 3): the weekly 5, the ranked list, the company page with its fit, and
+//! Matching (Phase 3): the weekly ten and "more", the ranked list, the company page with its fit, and
 //! thumbs. Everything is locked until she approves a profile: no empty or made-up lists.
 
 use crate::intake::who;
@@ -19,6 +19,8 @@ pub fn routes() -> Router<AppState> {
         .route("/matching", get(overview))
         .route("/matching/companies/{id}", get(company))
         .route("/matching/feedback", post(feedback))
+        .route("/matching/more", post(more))
+        .route("/matching/note", post(note))
 }
 
 const LOCKED: &str = "Unlocks when you approve your profile";
@@ -75,6 +77,39 @@ async fn overview(State(st): State<AppState>, h: HeaderMap) -> ApiResult<Json<Va
         // Scoring runs in the background after approval; say so instead of showing nothing.
         "scoring": ranked.is_empty(),
     })))
+}
+
+/// Ten more, when she is in the mood: added to the week she is looking at.
+async fn more(State(st): State<AppState>, h: HeaderMap) -> ApiResult<Json<Value>> {
+    let Some(user) = unlocked(&st, &h).await? else {
+        return Err(ApiError::Conflict("not_approved"));
+    };
+    let added = cc_worker::matching::add_picks(&st.pool, user, true).await?;
+    Ok(Json(json!({"added": added})))
+}
+
+#[derive(Deserialize)]
+struct Note {
+    company_id: Uuid,
+    note: String,
+}
+
+/// What she liked about them, in her own words; an empty note takes it away.
+async fn note(State(st): State<AppState>, h: HeaderMap, Json(b): Json<Note>) -> ApiResult<Json<Value>> {
+    let Some(user) = unlocked(&st, &h).await? else {
+        return Err(ApiError::Conflict("not_approved"));
+    };
+    let text: String = b.note.trim().chars().take(2000).collect();
+    let q = if text.is_empty() {
+        sqlx::query("DELETE FROM company_notes WHERE user_id = $1 AND company_id = $2 AND $3 = ''")
+    } else {
+        sqlx::query(
+            "INSERT INTO company_notes (user_id, company_id, note) SELECT $1, id, $3 FROM companies WHERE id = $2 \
+             ON CONFLICT (user_id, company_id) DO UPDATE SET note = $3, updated_at = now()",
+        )
+    };
+    q.bind(user).bind(b.company_id).bind(&text).execute(&st.pool).await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn company(State(st): State<AppState>, h: HeaderMap, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {

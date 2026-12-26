@@ -3,23 +3,19 @@
 //! cc-api only uses it with CC_MOCK_MODEL=1, and then answers test accounts only.
 //! It reports zero tokens, so the monthly meter stays untouched.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use axum::{http::StatusCode, routing::post, Json, Router};
 use serde_json::{json, Value};
 
 const QUESTIONS: [&str; 8] = [
-    "(test model) Welcome! What would you like me to call you, and roughly where do you live?",
-    "(test model) Tell me about your last job: what did you do there on an ordinary day?",
-    "(test model) What is a moment you are proud of? What happened, and what did you do?",
-    "(test model) What gives you energy in your work, and what takes it away?",
-    "(test model) What kind of role and what kind of organisation are you looking for now?",
-    "(test model) How many hours a week would you like to work, and how far are you willing to travel?",
-    "(test model) Is there anything in your career you would like to explain well, such as a break?",
-    "(test model) Thank you. Is there anything you would like to add before I make your profile?",
+    "(test model) Hello, good to meet you. I am Kompas, an AI in this app. Talk or type, whatever is easier. What did you enjoy most this past week?",
+    "(test model) You light up when you talk about people. When did you last have that at work?",
+    "(test model) You say it as if it were nothing, but nobody left. What did you do that made them stay?",
+    "(test model) So you let both sides speak first. Where did you learn to work like that?",
+    "(test model) I notice you talk about the ward more than about the meetings. I think that says something.",
+    "(test model) A year for your family, and you kept reading along with your field. How would you say that yourself, in one sentence?",
+    "(test model) That sounds like you. How far would you travel for a place where you can do this?",
+    "(test model) I have come to see someone who calmly brings people together. Press Make my profile whenever you feel like it.",
 ];
-
-static TURN: AtomicUsize = AtomicUsize::new(0);
 
 /// The answer the request's schema asks for (the same switch as the test mock).
 fn answer(b: &Value) -> Option<Value> {
@@ -38,9 +34,13 @@ To be upfront: I used an AI assistant to look for health tech companies whose go
         json!({"skills": 0.7, "skills_reason": "Her strengths match what this company needs (test data).",
             "mission": 0.6, "mission_reason": "Its mission sits close to her themes (test data).",
             "anti_pref_hit": "", "working_language": "dutch"})
-    } else if props.get("phase_complete").is_some() {
-        let i = TURN.fetch_add(1, Ordering::Relaxed) % QUESTIONS.len();
-        json!({"message": QUESTIONS[i], "phase_complete": true})
+    } else if props.get("clear_topics").is_some() {
+        // One more thing is clear after each of her answers, in no fixed order.
+        let said = b["messages"]
+            .as_array()
+            .map_or(0, |m| m.iter().filter(|x| x["role"] == "assistant").count());
+        let clear: Vec<usize> = [1, 3, 2, 4, 7, 6, 5].into_iter().take(said).collect();
+        json!({"message": QUESTIONS[said.min(QUESTIONS.len() - 1)], "clear_topics": clear})
     } else if props.get("timeline").is_some() {
         json!({
             "timeline": [{"role": "Programme manager (test data)", "org": "Made-up care group", "start": "2015",
@@ -65,10 +65,17 @@ To be upfront: I used an AI assistant to look for health tech companies whose go
             "gap_framing": {"text": "A year caring for family (test data).", "source_ids": ["T12"]}
         })
     } else if props.get("voice_sample").is_some() {
+        // A voice sample has to be her own literal words, so it is her longest answer.
+        let msg = b["messages"][0]["content"][0]["text"].as_str().unwrap_or_default();
+        let (id, own) = msg
+            .lines()
+            .filter_map(|l| l.strip_prefix('[')?.split_once("] She: "))
+            .max_by_key(|(_, t)| t.len())
+            .unwrap_or_default();
         json!({
             "pitch": {"text": "(test data) I connect people who at first do not understand each other, and that is how I build care that works.",
                 "source_ids": ["T4", "T6"]},
-            "voice_sample": [{"text": "(test data) I let both sides finish talking first.", "source_ids": ["T4"]}]
+            "voice_sample": [{"text": own, "source_ids": [id]}]
         })
     } else if props.get("updated").is_some() {
         json!({"updated": {"gap_framing": {"text": "(test data) Changed as asked.", "source_ids": ["T2"]}}})

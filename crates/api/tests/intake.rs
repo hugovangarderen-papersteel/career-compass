@@ -16,7 +16,7 @@ use tower::ServiceExt;
 
 const ADMIN: &str = "test-admin-token-0123456789abcdef0123";
 
-/// Her answers, one per phase. Full sentences, so the voice sample can quote them.
+/// Her answers; the mock finds one more thing clear after each of the first seven. Full sentences, so the voice sample can quote them.
 const ANSWERS: [&str; 8] = [
     "I am Anna and I live in Utrecht.",
     "I worked for ten years as a programme manager at a hospital group.",
@@ -48,7 +48,7 @@ async fn mock_model() -> (String, Seen) {
                     "debrief"
                 } else if props.get("skills_reason").is_some() {
                     "fit_axes"
-                } else if props.get("phase_complete").is_some() {
+                } else if props.get("clear_topics").is_some() {
                     "kompas_turn"
                 } else if props.get("timeline").is_some() {
                     "save_stories"
@@ -75,7 +75,17 @@ To be upfront: I used an AI assistant to look for health tech companies whose go
                     "fit_axes" => json!({"skills": 0.7, "skills_reason": "Needs a programme lead (test data).",
                         "mission": 0.6, "mission_reason": "Builds care tech (test data).",
                         "anti_pref_hit": "", "working_language": "dutch"}),
-                    "kompas_turn" => json!({"message": "Tell me, what happened then?", "phase_complete": true}),
+                    // Topics become clear out of order; 8 and 0 are not topics and must be ignored.
+                    "kompas_turn" => {
+                        let said = b["messages"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|m| m["role"] == "assistant")
+                            .count();
+                        let clear: Vec<usize> = [3, 1, 2, 7, 5, 6, 4].into_iter().take(said).chain([8, 0]).collect();
+                        json!({"message": "Tell me, what happened then?", "clear_topics": clear})
+                    }
                     "save_stories" => json!({
                         "timeline": [{"role": "programme manager", "org": "hospital group", "source_ids": ["T4"]}],
                         "evidence": [{"id": "E1", "title": "Merger", "situation": "merger", "task": "keep the team",
@@ -256,11 +266,16 @@ async fn full_intake_resume_playback_approve(pool: PgPool) {
         StatusCode::CONFLICT
     );
 
-    // Seven answers walk phases 1..7; each phase is marked covered.
+    // The conversation wanders: each answer makes one more thing clear, in no fixed order.
     for (i, a) in ANSWERS.iter().take(7).enumerate() {
         let (c, v) = call(&app, "POST", "/intake/message", &h, Some(json!({"text": a}))).await;
         assert_eq!(c, StatusCode::OK, "{v}");
         assert_eq!(v["covered"], i + 1);
+        assert_eq!(v["ready"], i == 6);
+        if i == 0 {
+            assert_eq!(v["topics"][2], json!({"name": "Stories", "clear": true}));
+            assert_eq!(v["topics"][0]["clear"], false);
+        }
     }
     // Resume from a fresh app (a new phone, a restart): the conversation is all there.
     let app2 = self::app(pool.clone(), Some(url));
@@ -334,8 +349,15 @@ async fn full_intake_resume_playback_approve(pool: PgPool) {
         && r["output_config"]["format"]["schema"]["properties"]["timeline"].is_object()));
     assert!(reqs
         .iter()
-        .filter(|r| r["output_config"]["format"]["schema"]["properties"]["phase_complete"].is_object())
+        .filter(|r| r["output_config"]["format"]["schema"]["properties"]["clear_topics"].is_object())
         .all(|r| r["model"] == "claude-sonnet-5-5"));
+    // Kompas is told what is clear and what is still open, not which step it is on.
+    let told: Vec<&str> = reqs.iter().filter_map(|r| r["system"][1]["text"].as_str()).collect();
+    assert!(told[0].contains("Clear already: nothing."));
+    assert!(told
+        .iter()
+        .any(|t| t.contains("Clear already: 3 Stories.") && t.contains("discover, whenever it comes up: 1 Getting")));
+    assert!(told.iter().all(|t| !t.to_lowercase().contains("phase")));
 
     // A test account may start over.
     let (c, v) = call(&app2, "POST", "/intake/reset", &h, None).await;
@@ -574,7 +596,7 @@ async fn live_dummy(pool: PgPool) {
         assert_eq!(c, StatusCode::OK, "{nv}");
         v = nv;
     }
-    assert!(v["phase"] == 8, "reached the last phase: {}", v["phase"]);
+    assert!(v["phase"] == 8, "everything became clear: {}", v["topics"]);
     let (c, v) = call(&app, "POST", "/intake/playback", &h, None).await;
     assert_eq!(c, StatusCode::OK, "{v}");
     let (c, v) = call(&app, "POST", "/intake/pitch", &h, None).await;
@@ -729,7 +751,7 @@ async fn company_base_seed_add_admin(pool: PgPool) {
 }
 
 /// Phase 3 end to end: locked before approval; approve -> config -> rescore (mock model, mock
-/// OSRM, a made-up home coordinate) -> a digest of 5 sourced companies; a thumb-down re-ranks
+/// OSRM, a made-up home coordinate) -> a digest of sourced companies; a thumb-down re-ranks
 /// from the axis cache without a new model call.
 #[sqlx::test(migrations = "../db/migrations")]
 async fn matching_approve_rescore_digest(pool: PgPool) {
@@ -850,8 +872,7 @@ async fn matching_approve_rescore_digest(pool: PgPool) {
     assert_eq!(v["locked"], false);
     assert_eq!(v["ranked"].as_array().unwrap().len(), 6, "{v}");
     let digest = v["digest"].as_array().unwrap().clone();
-    assert_eq!(digest.len(), 5, "{v}");
-    let mut per_sub = std::collections::HashMap::new();
+    assert_eq!(digest.len(), 6, "all six in reach, ten asked: {v}");
     for it in &digest {
         assert!(it["signal"]["source_url"].as_str().unwrap().starts_with("https://"));
         assert_ne!(it["name"], "Testco G");
@@ -868,12 +889,24 @@ async fn matching_approve_rescore_digest(pool: PgPool) {
         );
         assert_eq!(d["fit"]["axes"]["axes"].as_array().unwrap().len(), 7);
         assert_eq!(d["fit"]["travel_min"], 20);
-        *per_sub.entry(d["company"]["subsector"].to_string()).or_insert(0) += 1;
     }
-    assert!(
-        per_sub.values().all(|n| *n <= 2),
-        "at most 2 per sub-sector: {per_sub:?}"
-    );
+    // "Ten more" adds only companies she has not seen, to the same week; then there are none left.
+    sqlx::query("UPDATE digests SET items = jsonb_build_array(items -> 0, items -> 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (c, m) = call(&app, "POST", "/matching/more", &h, None).await;
+    assert_eq!((c, &m["added"]), (StatusCode::OK, &json!(4)), "{m}");
+    let (_, v) = call(&app, "GET", "/matching", &h, None).await;
+    let seen: std::collections::HashSet<String> = v["digest"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].to_string())
+        .collect();
+    assert_eq!(seen.len(), 6, "{v}");
+    let (_, m) = call(&app, "POST", "/matching/more", &h, None).await;
+    assert_eq!(m["added"], 0);
     let g: String = sqlx::query_scalar("SELECT id::text FROM companies WHERE name = 'Testco G'")
         .fetch_one(&pool)
         .await
@@ -952,6 +985,17 @@ async fn matching_approve_rescore_digest(pool: PgPool) {
         .map(|r| r["name"].as_str().unwrap())
         .collect();
     assert_eq!(mine, ["Testco G", "Testco E"]);
+    // Her own words about a company come back with her list; an empty note takes them away.
+    for (text, want) in [
+        ("Warm people (made up)", json!("Warm people (made up)")),
+        (" ", Value::Null),
+    ] {
+        let body = json!({"company_id": e, "note": text});
+        let (c, _) = call(&app, "POST", "/matching/note", &h, Some(body)).await;
+        assert_eq!(c, StatusCode::OK);
+        let (_, r) = call(&app, "GET", "/matching/ranking", &h, None).await;
+        assert_eq!(r["notes"][&e], want, "{r}");
+    }
     let (_, v) = call(&app, "POST", "/matching/grid", &h, Some(json!({"filter": {}}))).await;
     assert_eq!(v["rows"][0]["name"], "Testco G", "her ranking comes first");
     assert_eq!(v["rows"][1]["name"], "Testco E");

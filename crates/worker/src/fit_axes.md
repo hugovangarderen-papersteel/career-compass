@@ -8,7 +8,8 @@ the message.
 - mission (0 to 1): how close the company's mission is to her mission themes. With no themes
   stated, judge closeness to care that works for patients and staff.
 - skills_reason, mission_reason: one plain English sentence each, naming the concrete fact that
-  drove the score. Never invent a fact that is not in the message.
+  drove the score. She reads these herself: write to her as "you" and "your", never "she" or
+  "her", kindly and concretely. Never invent a fact that is not in the message.
 - anti_pref_hit: if the company clearly hits one of her "rather not" items, copy that item
   exactly; otherwise an empty string.
 - working_language: the company's working language as English lowercase ("dutch", "english"),

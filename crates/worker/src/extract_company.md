@@ -18,6 +18,10 @@ Fields:
   - `mission`: value = the mission in at most two sentences; quote = the original wording.
   - `customer`: one named customer or customer type per fact (hospitals, a named clinic...).
   - `headcount`: only a stated number of employees ("120 employees"), value = that phrase.
+  - `workforce`: what the pages state about the people who work there as a group, one per fact:
+    average age, share of women, how long people stay, how many work part-time, nationalities,
+    how they say they work together. Value = that in one short sentence. Never about one person,
+    and never worked out from photos or names.
   - `address`: the visiting or registered address (street, postcode, town).
   - `product`: one product or service per fact.
   - `founded`: the founding year.

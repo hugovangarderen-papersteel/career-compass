@@ -137,7 +137,13 @@ async fn ranking(State(st): State<AppState>, h: HeaderMap) -> ApiResult<Json<Val
         .filter(|r| r.rank.is_some())
         .collect();
     order(&mut mine);
-    Ok(Json(json!({"locked": false, "rows": mine})))
+    let notes: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_object_agg(company_id, note), '{}') FROM company_notes WHERE user_id = $1",
+    )
+    .bind(user)
+    .fetch_one(&st.pool)
+    .await?;
+    Ok(Json(json!({"locked": false, "rows": mine, "notes": notes})))
 }
 
 #[derive(Deserialize)]

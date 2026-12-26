@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
 mod explore;
+mod stage;
 
 #[wasm_bindgen]
 extern "C" {
@@ -117,15 +118,24 @@ enum Screen {
     Home,
 }
 
-const MENU: [&str; 9] = [
-    "This week",
-    "Talk to Kompas",
+// The pages. The first four are always in the bar; the rest live under "More". Everything after
+// Kompas appears once her profile is hers, so she never meets a locked door.
+pub(crate) const START: usize = 0;
+pub(crate) const KOMPAS: usize = 1;
+pub(crate) const COMPANIES: usize = 2;
+pub(crate) const LIST: usize = 3;
+const WRITE: usize = 7;
+const SETTINGS: usize = 9;
+const MENU: [&str; 10] = [
+    "Home",
+    "Kompas",
     "Companies",
-    "Map",
-    "Stories & media",
-    "Outreach studio",
-    "Pipeline",
-    "My ranking",
+    "My list",
+    "All companies",
+    "Street map",
+    "News & stories",
+    "Write to them",
+    "My contacts",
     "Settings",
 ];
 
@@ -183,6 +193,7 @@ fn wait_for_approval(code: String, set_screen: WriteSignal<Screen>) {
 
 #[component]
 fn App() -> impl IntoView {
+    stage::show(json!({"view": "home"}));
     let (screen, set_screen) = signal(Screen::Loading);
 
     spawn_local(async move {
@@ -317,19 +328,29 @@ fn Login(set_screen: WriteSignal<Screen>) -> impl IntoView {
 
 #[component]
 fn Home(set_screen: WriteSignal<Screen>) -> impl IntoView {
-    let (page, set_page) = signal(1usize);
+    let (page, set_page) = signal(START);
     // Her display settings, and a badge plus one Mac notification when a new digest is ready.
     let unseen = RwSignal::new(false);
+    // True once she approved a profile: only then the pages about companies show up.
+    let open = RwSignal::new(false);
+    let more = RwSignal::new(false);
+    let step = RwSignal::new(0u64);
     let check = move || {
         spawn_local(async move {
             match api("GET", "/settings", None).await {
                 Ok(v) => {
                     explore::apply_display(&v);
+                    step.set(v["font_step"].as_u64().unwrap_or(0));
                     unseen.set(v["digest_unseen"] == true);
                     explore::notify_once(&v);
                 }
                 Err(e) if e == "unauthorized" => set_screen.set(Screen::Login),
                 Err(_) => {}
+            }
+        });
+        spawn_local(async move {
+            if let Ok(v) = api("GET", "/matching", None).await {
+                open.set(v["locked"] == false);
             }
         })
     };
@@ -338,51 +359,81 @@ fn Home(set_screen: WriteSignal<Screen>) -> impl IntoView {
         on_cleanup(move || h.clear());
     }
     let go = move |i: usize| {
+        more.set(false);
+        if i > LIST {
+            stage::show(json!({"view": "off"}));
+        }
         set_page.set(i);
-        if i == 0 && unseen.get() {
+        scroll_to(0.0, 0.0);
+        check();
+        if i == COMPANIES && unseen.get_untracked() {
             unseen.set(false);
             spawn_local(async move {
                 let _ = api("POST", "/settings/digest-seen", None).await;
             });
         }
     };
+    let bigger = move |_| {
+        let next = (step.get() + 1) % 3;
+        spawn_local(async move {
+            if let Ok(v) = api("POST", "/settings", Some(json!({ "font_step": next }))).await {
+                explore::apply_display(&v);
+                step.set(next);
+            }
+        })
+    };
+    // "Write to them" on a company opens the writing page with that company picked.
+    let target = RwSignal::new(String::new());
+    let write = Callback::new(move |id: String| {
+        target.set(id);
+        go(WRITE);
+    });
+    let item = move |i: usize| {
+        view! {
+            <button class="tab" aria-current=move || (page.get() == i).then_some("page") on:click=move |_| go(i)>
+                {MENU[i]}
+                {move || (i == COMPANIES && unseen.get()).then(|| view! { <span class="badge">"New"</span> })}
+            </button>
+        }
+    };
     view! {
-        <div class="shell">
-            <nav>
-                <div class="brand">"Career Compass"</div>
-                {MENU
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| view! {
-                        <a class:active=move || page.get() == i on:click=move |_| go(i)>
-                            {*name}
-                            {move || (i == 0 && unseen.get()).then(|| view! { <span class="badge">"New"</span> })}
-                        </a>
-                    })
-                    .collect_view()}
-            </nav>
-            <main>
-                {move || if page.get() == 0 {
-                    view! { <ThisWeek set_screen=set_screen/> }.into_any()
-                } else if page.get() == 1 {
-                    view! { <Kompas set_screen=set_screen/> }.into_any()
-                } else if page.get() == 2 {
-                    view! { <Companies set_screen=set_screen/> }.into_any()
-                } else if page.get() == 3 {
-                    view! { <explore::MapPage set_screen=set_screen/> }.into_any()
-                } else if page.get() == 4 {
-                    view! { <explore::Stories set_screen=set_screen/> }.into_any()
-                } else if page.get() == 5 {
-                    view! { <Studio set_screen=set_screen/> }.into_any()
-                } else if page.get() == 6 {
-                    view! { <Pipeline set_screen=set_screen/> }.into_any()
-                } else if page.get() == 7 {
-                    view! { <explore::Ranking set_screen=set_screen/> }.into_any()
+        <header class="bar">
+            <b class="brand">"Career Compass"</b>
+            <nav aria-label="Menu">
+                {item(START)}
+                {item(KOMPAS)}
+                {move || if open.get() {
+                    view! {
+                        {item(COMPANIES)}
+                        {item(LIST)}
+                        <span class="more">
+                            <button class="tab" aria-expanded=move || more.get().to_string() on:click=move |_| more.update(|m| *m = !*m)>"More"</button>
+                            {move || more.get().then(|| view! {
+                                <span class="menu">{(LIST + 1..MENU.len()).map(item).collect_view()}</span>
+                            })}
+                        </span>
+                    }
+                    .into_any()
                 } else {
-                    view! { <explore::Settings set_screen=set_screen/> }.into_any()
+                    item(SETTINGS).into_any()
                 }}
-            </main>
-        </div>
+            </nav>
+            <button class="size" on:click=bigger>{move || if step.get() == 2 { "Normal text" } else { "Bigger text" }}</button>
+        </header>
+        <main>
+            {move || match page.get() {
+                START => view! { <stage::Start set_screen=set_screen go=go/> }.into_any(),
+                KOMPAS => view! { <Kompas set_screen=set_screen/> }.into_any(),
+                COMPANIES => view! { <stage::ForYou set_screen=set_screen write=write/> }.into_any(),
+                LIST => view! { <explore::Ranking set_screen=set_screen write=write/> }.into_any(),
+                4 => view! { <Companies set_screen=set_screen/> }.into_any(),
+                5 => view! { <explore::MapPage set_screen=set_screen/> }.into_any(),
+                6 => view! { <explore::Stories set_screen=set_screen/> }.into_any(),
+                WRITE => view! { <Studio set_screen=set_screen target=target/> }.into_any(),
+                8 => view! { <Pipeline set_screen=set_screen/> }.into_any(),
+                _ => view! { <explore::Settings set_screen=set_screen/> }.into_any(),
+            }}
+        </main>
     }
 }
 
@@ -474,6 +525,11 @@ fn Kompas(set_screen: WriteSignal<Screen>) -> impl IntoView {
         if v.is_null() {
             return view! { <p>"One moment…"</p> }.into_any();
         }
+        match v["status"].as_str().unwrap_or("none") {
+            "none" | "active" => stage::talking(&v, false),
+            "approved" => stage::show(json!({"view": "mine", "mine": stage::mine(&v["profile"]["data"])})),
+            _ => stage::show(json!({"view": "check"})),
+        }
         let body = match v["status"].as_str().unwrap_or("none") {
             "none" => view! { <Intro ctx=ctx/> }.into_any(),
             "active" => view! { <Chat ctx=ctx v=v.clone()/> }.into_any(),
@@ -481,7 +537,7 @@ fn Kompas(set_screen: WriteSignal<Screen>) -> impl IntoView {
         };
         view! {
             <div class="kompas">
-                <Phases v=v.clone()/>
+                <TalkHead v=v.clone()/>
                 {body}
                 {move || ctx.busy.get().map(|b| view! { <p class="busy">{b}</p> })}
                 {move || ctx.error.get().map(|e| view! { <p class="error">{e}</p> })}
@@ -493,25 +549,23 @@ fn Kompas(set_screen: WriteSignal<Screen>) -> impl IntoView {
     }
 }
 
+/// The title, and below it what has come up so far: no steps, no count of what is missing.
 #[component]
-fn Phases(v: Value) -> impl IntoView {
-    let phase = v["phase"].as_u64().unwrap_or(1);
-    let covered = v["covered"].as_u64().unwrap_or(0);
-    let total = v["total"].as_u64().unwrap_or(8);
-    let approved = v["status"] == "approved";
-    let name = v["phase_name"].as_str().unwrap_or("").to_string();
+fn TalkHead(v: Value) -> impl IntoView {
+    let clear: Vec<String> = v["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["clear"] == true && v["status"] == "active")
+        .map(|t| s(&t["name"]))
+        .collect();
     view! {
-        <header class="phases">
+        <header class="talk-head">
             <h1>"Talk to Kompas"</h1>
-            <p>{format!("Step {phase} of {total} · {name}")}</p>
-            <div class="dots">
-                {(1..=total)
-                    .map(|i| {
-                        let c = if approved || i <= covered { "dot done" } else if i == phase { "dot now" } else { "dot" };
-                        view! { <span class=c></span> }
-                    })
-                    .collect_view()}
-            </div>
+            {(!clear.is_empty()).then(|| view! {
+                <p class="meta">"What Kompas knows about you so far:"</p>
+                <ul class="known">{clear.into_iter().map(|n| view! { <li>{n}</li> }).collect_view()}</ul>
+            })}
         </header>
     }
 }
@@ -520,12 +574,12 @@ fn Phases(v: Value) -> impl IntoView {
 fn Intro(ctx: Ctx) -> impl IntoView {
     view! {
         <div class="card intro">
-            <p>"Kompas asks you one short question at a time: about your work, your stories and what you are looking for. There are no right or wrong answers."</p>
-            <p>"Everything is saved after each answer. You can stop whenever you like and carry on later where you left off."</p>
+            <p>"Kompas would like to get to know you: how you work, what you love doing and what you want next. It is a conversation, not an interview. Tell it in your own way and in any order."</p>
+            <p>"Talk or type, in English or in Dutch. Everything is saved, so you can stop whenever you like and carry on another day."</p>
             <button
                 on:click=move |_| ctx.go(vec![("/intake/start", None)], THINKING)
                 disabled=move || ctx.busy.get().is_some()
-            >"Start the conversation"</button>
+            >"Start talking"</button>
         </div>
     }
 }
@@ -534,7 +588,7 @@ fn Intro(ctx: Ctx) -> impl IntoView {
 fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
     let input = RwSignal::new(String::new());
     let turns = v["turns"].as_array().cloned().unwrap_or_default();
-    let ready = v["phase"].as_u64() == Some(8);
+    let ready = v["ready"].as_bool().unwrap_or(false);
     let send = move |_| {
         let text = input.get();
         if text.trim().is_empty() {
@@ -559,7 +613,7 @@ fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
                 }
             }
             ctx.busy.set(None);
-            scroll_to(0.0, 1e7);
+            stage::newest();
         });
     };
     // Push to talk: press to record, press again to stop; the text lands in her box to check.
@@ -569,13 +623,17 @@ fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
         if !rec.get() {
             spawn_local(async move {
                 match mic_start().await {
-                    Ok(_) => rec.set(true),
+                    Ok(_) => {
+                        rec.set(true);
+                        stage::talking(&ctx.data.get_untracked(), true);
+                    }
                     Err(_) => ctx.error.set(Some(nl("no_mic"))),
                 }
             });
             return;
         }
         rec.set(false);
+        stage::talking(&ctx.data.get_untracked(), false);
         ctx.busy.set(Some("Turning your words into text…"));
         spawn_local(async move {
             let said = match js_json(mic_stop().await) {
@@ -597,7 +655,7 @@ fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
             ctx.busy.set(None);
         });
     };
-    request_animation_frame(|| scroll_to(0.0, 1e7));
+    request_animation_frame(stage::newest);
     view! {
         <div class="chat">
             {turns
@@ -615,7 +673,7 @@ fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
         })}
         {ready.then(|| view! {
             <div class="card ready">
-                <p>"Kompas has enough to make your profile. You can also add something first."</p>
+                <p>"Kompas has a good picture of you now. Make your profile whenever you feel like it, or just keep talking."</p>
                 <button on:click=move |_| ctx.go(
                     vec![("/intake/playback", None), ("/intake/pitch", None)],
                     "Kompas is making your profile. This takes about a minute…",
@@ -625,15 +683,15 @@ fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
         <div class="composer">
             <textarea
                 rows="3"
-                placeholder="Type your answer…"
+                placeholder="Tell it in your own words…"
                 prop:value=move || input.get()
                 on:input=move |ev| input.set(event_target_value(&ev))
             ></textarea>
             <div class="row">
-                <button class="secondary" on:click=talk disabled=move || ctx.busy.get().is_some()>
-                    {move || if rec.get() { "⏹ Stop, I'm done talking" } else { "🎤 Speak your answer" }}
+                <button class:secondary=move || !input.get().trim().is_empty() on:click=talk disabled=move || ctx.busy.get().is_some()>
+                    {move || if rec.get() { "⏹ I'm done talking" } else { "🎤 Talk" }}
                 </button>
-                <button on:click=send disabled=move || ctx.busy.get().is_some() || rec.get()>"Send"</button>
+                <button class:secondary=move || input.get().trim().is_empty() on:click=send disabled=move || ctx.busy.get().is_some() || rec.get()>"Send"</button>
             </div>
         </div>
     }
@@ -798,177 +856,6 @@ fn Companies(set_screen: WriteSignal<Screen>) -> impl IntoView {
     }
 }
 
-/// The weekly 5, the ranked list and one company's page with its fit per axis and thumbs.
-/// Locked until her profile is approved: never an empty or made-up list.
-#[component]
-fn ThisWeek(set_screen: WriteSignal<Screen>) -> impl IntoView {
-    let v = RwSignal::new(Value::Null);
-    let detail = RwSignal::new(Value::Null);
-    let note = RwSignal::new(None::<String>);
-    let reason = RwSignal::new(String::new());
-    let fail = move |e: String| match e.as_str() {
-        "unauthorized" => set_screen.set(Screen::Login),
-        "revoked" => set_screen.set(Screen::Unpaired(Some(nl(&e)))),
-        _ => note.set(Some(nl(&e))),
-    };
-    spawn_local(async move {
-        match api("GET", "/matching", None).await {
-            Ok(x) => v.set(x),
-            Err(e) => fail(e),
-        }
-    });
-    let open = move |id: String| {
-        spawn_local(async move {
-            match api("GET", &format!("/matching/companies/{id}"), None).await {
-                Ok(x) => {
-                    reason.set(String::new());
-                    detail.set(x)
-                }
-                Err(e) => fail(e),
-            }
-        })
-    };
-    let thumb = move |id: String, up: bool| {
-        let r = reason.get();
-        if !up && r.trim().is_empty() {
-            note.set(Some(
-                "Say in a few words why it is not for you; that is what the ranking learns from.".into(),
-            ));
-            return;
-        }
-        spawn_local(async move {
-            let body = json!({"company_id": id, "up": up, "reason": r});
-            match api("POST", "/matching/feedback", Some(body)).await {
-                Ok(_) => {
-                    note.set(Some("Thanks. The ranking is being updated in the background.".into()));
-                    open(id);
-                }
-                Err(e) => fail(e),
-            }
-        })
-    };
-    view! {
-        <h1>"This week"</h1>
-        {move || note.get().map(|n| view! { <p class="meta">{n}</p> })}
-        {move || {
-            let x = v.get();
-            if x.is_null() {
-                return view! { <p>"One moment…"</p> }.into_any();
-            }
-            if x["locked"] == true {
-                return view! { <div class="card"><p>{s(&x["message"])}</p></div> }.into_any();
-            }
-            let digest = items(&x["digest"]);
-            let ranked = items(&x["ranked"]);
-            view! {
-                {(x["scoring"] == true).then(|| view! {
-                    <div class="card"><p>"Your companies are being scored. Check back in a few minutes."</p></div>
-                })}
-                {(!digest.is_empty()).then(|| view! {
-                    <div class="card">
-                        <h2>"Your 5 this week"</h2>
-                        {digest.into_iter().map(|it| {
-                            let id = s(&it["company_id"]);
-                            let sig = it["signal"].clone();
-                            view! {
-                                <div class="fact">
-                                    <button class="link" on:click=move |_| open(id.clone())>
-                                        {format!("{} · fit {}", s(&it["name"]), it["score"])}
-                                    </button>
-                                    <p>{format!("Why you: {}", s(&it["why_her"]))}</p>
-                                    <p>{format!("Why them: {}", s(&it["why_them"]))}</p>
-                                    <p>
-                                        {format!("Why now: {} · {}", s(&sig["dated"]), s(&sig["detail"]))}
-                                        {source(&sig["source_url"])}
-                                    </p>
-                                </div>
-                            }
-                        }).collect_view()}
-                    </div>
-                })}
-                {(!ranked.is_empty()).then(|| view! {
-                    <div class="card">
-                        <h2>"All companies by fit"</h2>
-                        {ranked.into_iter().map(|c| {
-                            let id = s(&c["company_id"]);
-                            let travel = c["travel_min"]
-                                .as_i64()
-                                .map_or("travel time UNKNOWN".to_string(), |m| format!("{m} min by car"));
-                            let line = format!("fit {} · {} · {}", c["score"], s(&c["subsector"]), travel);
-                            view! {
-                                <div class="row">
-                                    <button class="link" on:click=move |_| open(id.clone())>{s(&c["name"])}</button>
-                                    <span class="meta">{line}</span>
-                                </div>
-                            }
-                        }).collect_view()}
-                    </div>
-                })}
-            }
-            .into_any()
-        }}
-        {move || {
-            let d = detail.get();
-            let c = d["company"].clone();
-            let id = s(&c["id"]);
-            (!id.is_empty()).then(|| {
-                let fit = d["fit"].clone();
-                let verdict = match (fit["score"].as_f64(), s(&fit["excluded"])) {
-                    (_, ex) if !ex.is_empty() => format!("Left out: {ex}"),
-                    (Some(sc), _) => format!("Fit {sc:.0} of 100 · {}", s(&fit["axes"]["travel"])),
-                    _ => "Not scored yet".to_string(),
-                };
-                let thumbed = match d["thumb"]["up"].as_bool() {
-                    Some(true) => "You gave it a thumbs up.".to_string(),
-                    Some(false) => format!("You said it is not for you: {}", s(&d["thumb"]["reason"])),
-                    None => String::new(),
-                };
-                let (up_id, down_id) = (id.clone(), id);
-                view! {
-                    <div class="card">
-                        <h2>{s(&c["name"])}</h2>
-                        <p><a href=s(&c["website"]) target="_blank" rel="noopener noreferrer">{s(&c["website"])}</a></p>
-                        <p>{s(&c["mission_summary"])}</p>
-                        <h3>"Your fit"</h3>
-                        <p>{verdict}</p>
-                        {items(&fit["axes"]["axes"]).into_iter().map(|a| view! {
-                            <p class="fact">{format!("{} · {:.0}% (weight {:.0}%) · {}",
-                                axis_label(&s(&a["axis"])),
-                                a["score"].as_f64().unwrap_or(0.0) * 100.0,
-                                a["weight"].as_f64().unwrap_or(0.0) * 100.0,
-                                s(&a["reason"]))}</p>
-                        }).collect_view()}
-                        {items(&fit["axes"]["penalty_reasons"]).into_iter().map(|p| view! {
-                            <p class="fact">{format!("Lower because you said: {}", s(&p))}</p>
-                        }).collect_view()}
-                        <p class="meta">{thumbed}</p>
-                        <div class="row">
-                            <button on:click=move |_| thumb(up_id.clone(), true)>"Thumbs up"</button>
-                            <input type="text" placeholder="Not for me, because…" bind:value=reason/>
-                            <button class="secondary" on:click=move |_| thumb(down_id.clone(), false)>"Thumbs down"</button>
-                        </div>
-                        <h3>"Facts"</h3>
-                        {items(&d["facts"]).into_iter().map(|f| view! {
-                            <p class="fact">{format!("{}: {}", s(&f["field"]), s(&f["value"]))}{source(&f["source_url"])}</p>
-                        }).collect_view()}
-                        <h3>"Timeline"</h3>
-                        {items(&d["events"]).into_iter().map(|e| view! {
-                            <p class="fact">{format!("{} · {}", s(&e["date"]), s(&e["title"]))}{source(&e["source_url"])}</p>
-                        }).collect_view()}
-                        <h3>"Signals"</h3>
-                        {items(&d["signals"]).into_iter().map(|g| view! {
-                            <p class="fact">
-                                {format!("{} · {} · {}", s(&g["dated"]), s(&g["kind"]), s(&g["detail"]))}
-                                {source(&g["source_url"])}
-                            </p>
-                        }).collect_view()}
-                    </div>
-                }
-            })
-        }}
-    }
-}
-
 fn axis_label(a: &str) -> &'static str {
     match a {
         "skills" => "Your skills",
@@ -1072,6 +959,15 @@ fn line(key: &str, it: &Value) -> String {
     }
 }
 
+/// A profile field with nothing in it: null, an empty list, or an empty text.
+fn blank(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.is_empty(),
+        _ => v.get("text").is_some_and(|t| s(t).is_empty()),
+    }
+}
+
 fn items(v: &Value) -> Vec<Value> {
     match v {
         Value::Array(a) => a.clone(),
@@ -1115,13 +1011,15 @@ fn Playback(ctx: Ctx, v: Value) -> impl IntoView {
                 "Write my pitch"
             </button>
         })}
+        // Only what there is: an empty part is not something she has to read, or explain.
         {sections
             .into_iter()
+            .filter(|sec| items(&sec["fields"]).iter().any(|f| !blank(&data[s(f).as_str()])))
             .map(|sec| view! { <Section ctx=ctx sec=sec data=data.clone() turns=turns.clone() approved=approved/> })
             .collect_view()}
         {(!approved).then(|| view! {
             <button class="approve" on:click=move |_| ctx.go(vec![("/intake/approve", None)], "Saving…")>
-                "This is me"
+                "Yes, this is me"
             </button>
         })}
     }
@@ -1164,7 +1062,7 @@ fn Section(ctx: Ctx, sec: Value, data: Value, turns: Value, approved: bool) -> i
                                     view! {
                                         <button class="chip" on:click=move |_| {
                                             shown.set(Some(quote(&id, &turns, &ctx.docs.get_untracked())))
-                                        }>{format!("source {}", i + 1)}</button>
+                                        } aria-label=format!("Show where this comes from, source {}", i + 1)>"your words"</button>
                                     }
                                 })
                                 .collect_view()}
@@ -1173,9 +1071,8 @@ fn Section(ctx: Ctx, sec: Value, data: Value, turns: Value, approved: bool) -> i
                 })
                 .collect_view();
             view! {
-                {(!label.is_empty()).then(|| view! { <h3>{label}</h3> })}
-                {rows.is_empty().then(|| view! { <p class="empty">"Nothing yet."</p> })}
-                <ul class=list>{lines}</ul>
+                {(!label.is_empty() && !rows.is_empty()).then(|| view! { <h3>{label}</h3> })}
+                {(!rows.is_empty()).then(|| view! { <ul class=list>{lines}</ul> })}
             }
         })
         .collect_view();
@@ -1206,7 +1103,7 @@ fn Section(ctx: Ctx, sec: Value, data: Value, turns: Value, approved: bool) -> i
                     }
                     .into_any()
                 } else {
-                    view! { <button class="link" on:click=move |_| editing.set(true)>"This is not quite right"</button> }.into_any()
+                    view! { <button class="link" on:click=move |_| editing.set(true)>"Change this"</button> }.into_any()
                 }}
             })}
         </section>
@@ -1415,7 +1312,7 @@ fn Draft(d: RwSignal<Value>, note: RwSignal<Option<String>>, done: Callback<()>)
                     spawn_local(async move {
                         match api("POST", &format!("/outreach/drafts/{id}/sent"), Some(json!({"text": text}))).await {
                             Ok(r) if r["ok"] == true => {
-                                note.set(Some("Saved as sent. You'll find it on your Pipeline.".into()));
+                                note.set(Some("Saved as sent. You will find it under My contacts.".into()));
                                 done.run(());
                             }
                             Ok(r) => note.set(Some(format!(
@@ -1471,7 +1368,7 @@ fn Draft(d: RwSignal<Value>, note: RwSignal<Option<String>>, done: Callback<()>)
 /// Outreach studio: pick a company, pick the ONE sourced fact, say who and in which language,
 /// and get three versions to choose from.
 #[component]
-fn Studio(set_screen: WriteSignal<Screen>) -> impl IntoView {
+fn Studio(set_screen: WriteSignal<Screen>, target: RwSignal<String>) -> impl IntoView {
     let v = RwSignal::new(Value::Null);
     let facts = RwSignal::new(Value::Null);
     let (company, fact) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
@@ -1505,6 +1402,11 @@ fn Studio(set_screen: WriteSignal<Screen>) -> impl IntoView {
             }
         })
     };
+    let asked = target.get_untracked();
+    if !asked.is_empty() {
+        target.set(String::new());
+        pick(asked);
+    }
     let write = move |_| {
         let body = json!({"company_id": company.get_untracked(), "fact_id": fact.get_untracked(),
             "contact_role": role.get_untracked(), "contact_name": name.get_untracked(),
@@ -1521,7 +1423,7 @@ fn Studio(set_screen: WriteSignal<Screen>) -> impl IntoView {
         })
     };
     view! {
-        <h1>"Outreach studio"</h1>
+        <h1>"Write to them"</h1>
         {move || note.get().map(|n| view! { <p class="meta">{n}</p> })}
         {move || {
             let x = v.get();
@@ -1534,29 +1436,33 @@ fn Studio(set_screen: WriteSignal<Screen>) -> impl IntoView {
             view! {
                 <div class="card">
                     <h2>"1. Which company?"</h2>
-                    {items(&x["ranked"]).into_iter().map(|c| {
-                        let id = s(&c["company_id"]);
-                        let me = id.clone();
-                        view! {
-                            <div class="row">
-                                <button class="link" on:click=move |_| pick(id.clone())>
-                                    {move || if company.get() == me { "✓ " } else { "" }}
-                                    {s(&c["name"])}
-                                </button>
-                            </div>
+                    <select aria-label="Which company?" on:change=move |ev| pick(event_target_value(&ev))>
+                        <option value="" disabled selected=move || company.get().is_empty()>"Choose a company"</option>
+                        {
+                            // A company from her list can sit outside the top fifty.
+                            let mut all: Vec<(String, String)> =
+                                items(&x["ranked"]).iter().map(|c| (s(&c["company_id"]), s(&c["name"]))).collect();
+                            let now = company.get();
+                            if !now.is_empty() && !all.iter().any(|c| c.0 == now) {
+                                all.insert(0, (now, s(&facts.get()["company"])));
+                            }
+                            all.into_iter().map(|(id, name)| {
+                                let me = id.clone();
+                                view! { <option value=id selected=move || company.get() == me>{name}</option> }
+                            }).collect_view()
                         }
-                    }).collect_view()}
+                    </select>
                 </div>
                 {move || (!facts.get().is_null()).then(|| view! {
                     <div class="card">
                         <h2>{format!("2. The one thing about {} you want to mention", s(&facts.get()["company"]))}</h2>
-                        <p class="meta">"The email may only say what this fact says. Each one shows its source."</p>
+                        <p class="meta">"Pick what caught your eye. The email says only this about them, and why it matters to you in your own words."</p>
                         {items(&facts.get()["facts"]).into_iter().map(|f| {
                             let id = s(&f["id"]);
                             let me = id.clone();
                             view! {
-                                <div class="row">
-                                    <label>
+                                <div class="row start fact-pick">
+                                    <label class="check">
                                         <input type="radio" name="fact" prop:checked=move || fact.get() == me on:change=move |_| fact.set(id.clone())/>
                                         {s(&f["text"])}
                                     </label>
@@ -1564,6 +1470,9 @@ fn Studio(set_screen: WriteSignal<Screen>) -> impl IntoView {
                                 </div>
                             }
                         }).collect_view()}
+                        {items(&facts.get()["facts"]).is_empty().then(|| view! {
+                            <p>"Kompas has not found anything about them yet that it can prove. Have another look later, or start with another company."</p>
+                        })}
                         <h2>"3. Who are you writing to?"</h2>
                         <p>"Their role (for example: Head of Care)"</p>
                         <input prop:value=move || role.get() on:input=move |ev| role.set(event_target_value(&ev))/>
@@ -1717,7 +1626,7 @@ fn Pipeline(set_screen: WriteSignal<Screen>) -> impl IntoView {
         })
     };
     view! {
-        <h1>"Pipeline"</h1>
+        <h1>"My contacts"</h1>
         {move || note.get().map(|n| view! { <p class="meta">{n}</p> })}
         {move || {
             let x = v.get();
@@ -1778,7 +1687,7 @@ fn Pipeline(set_screen: WriteSignal<Screen>) -> impl IntoView {
             }).collect_view();
             view! {
                 {empty.then(|| view! {
-                    <div class="card"><p>"Nothing here yet. Write your first email in the Outreach studio."</p></div>
+                    <div class="card"><p>"Nothing here yet. Write your first email under Write to them."</p></div>
                 })}
                 {(!sugg.is_empty()).then(|| view! {
                     <div class="card">
