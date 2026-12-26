@@ -264,7 +264,7 @@ fn kompas_request(turns: &[Turn], p: &Progress, docs: &str) -> ToolRequest {
             },
             "required": ["message", "clear_topics"]
         }),
-        max_tokens: 1_500,
+        max_tokens: 4_000,
     }
 }
 
@@ -556,7 +556,7 @@ async fn pitch(State(st): State<AppState>, h: HeaderMap) -> ApiResult<Json<Value
             tool_name: "write_pitch".into(),
             tool_description: "Her pitch and her voice sample.".into(),
             tool_schema: object_schema(&["pitch", "voice_sample"]),
-            max_tokens: 1_500,
+            max_tokens: 4_000,
         };
         let v = ask(&st, &user, &req).await?;
         p.pitch = serde_json::from_value(v["pitch"].clone()).unwrap_or_default();
@@ -623,7 +623,7 @@ async fn correct(State(st): State<AppState>, h: HeaderMap, Json(b): Json<Correct
         tool_name: "revise_section".into(),
         tool_description: "The revised part.".into(),
         tool_schema: json!({"type": "object", "properties": {"updated": object_schema(keys)}, "required": ["updated"]}),
-        max_tokens: 3_000,
+        max_tokens: 6_000,
     };
     let v = ask(&st, &user, &req).await?;
     let mut data = current;
@@ -931,7 +931,7 @@ mod tests {
 
     #[test]
     fn prompts_are_long_enough_to_cache() {
-        // Sonnet 5.5 and Haiku 5.5 cache prompts of 512 tokens and up; ~4 chars per token.
+        // Sonnet 5.6 and Haiku 5.5 cache prompts of 512 tokens and up; ~4 chars per token.
         assert!(KOMPAS.len() > 4 * 512);
         assert!(EXTRACT.len() > 4 * 512);
         assert!(EXTRACT_DOC.len() > 4 * 512);

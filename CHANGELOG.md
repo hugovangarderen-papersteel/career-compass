@@ -6,6 +6,8 @@
   gets to know her, and it flies over a 3D map of the Netherlands to each company. Larger type,
   one clear next step per page, a calm bar on top and a "Bigger text" button. Everything beyond
   Home and Kompas appears once her profile is approved.
+- **A newer Kompas.** Kompas and the emails now run on Claude Sonnet 5.6 (was 5.5), at the same
+  price per word. Server only.
 - **Her own compass.** After she approves her profile, Home shows a compass made from it: her four
   strongest strengths at the four points and a sentence of her own engraved around the dial.
 - **Ten a week, and ten more.** The week now holds ten companies she has not seen before (was five,

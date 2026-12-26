@@ -224,7 +224,7 @@ async fn generate(st: &AppState, h: &HeaderMap, b: &Basis) -> ApiResult<Value> {
                 "tone": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}}},
             "linkedin": {"type": "string"},
             "phone": {"type": "string"}}}),
-        max_tokens: 3_000,
+        max_tokens: 6_000,
     };
     let v = ask_as(st, &user, &req, "outreach").await?;
     let hers = format!("{profile} {}", b.times);
