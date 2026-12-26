@@ -36,12 +36,11 @@ button.danger { background: #a8322a; }
 .row button { margin-top: 0.6rem; }
 .kompas { max-width: 44rem; }
 .kompas .card { max-width: none; padding: 1.4rem; margin: 1rem 0; }
-.phases h1 { margin-bottom: 0.2rem; }
-.phases p { margin: 0 0 0.5rem; color: var(--muted); }
-.dots { display: flex; gap: 0.35rem; }
+.talk-head h1 { margin-bottom: 0.4rem; }
+.talk-head p { margin: 0 0 0.4rem; }
+.known { display: flex; flex-wrap: wrap; gap: 0.4rem; list-style: none; margin: 0; padding: 0; }
+.known li { padding: 0.25rem 0.75rem; border-radius: 99px; background: #fff; border: 1px solid var(--line); font-size: 0.95rem; }
 .dot { width: 0.7rem; height: 0.7rem; border-radius: 50%; background: var(--line); }
-.dot.done { background: var(--accent); }
-.dot.now { background: #fff; border: 2px solid var(--accent); }
 .chat { display: flex; flex-direction: column; gap: 0.6rem; margin: 1.2rem 0; }
 .bubble { padding: 0.75rem 1rem; border-radius: 14px; line-height: 1.45; max-width: 85%; white-space: pre-wrap; }
 .bubble.kompas { background: #fff; border: 1px solid var(--line); align-self: flex-start; }

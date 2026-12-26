@@ -12,7 +12,8 @@ pub const PITCH_MAX_WORDS: usize = 150;
 pub const VOICE_MIN: usize = 3;
 pub const VOICE_MAX: usize = 5;
 
-/// Names of the eight intake phases (spec §3), shown as "Phase 3 of 8 · Stories".
+/// What Kompas hopes to know (1 to 7, in any order), and 8: everything is clear, her profile can
+/// be made. The conversation itself has no steps; the names only label what is clear already.
 pub const PHASE_NAMES: [&str; 8] = [
     "Getting to know you",
     "Career",
@@ -379,12 +380,12 @@ impl Profile {
     }
 }
 
-/// Where the intake stands; the server owns it, the model only says "this phase is done".
+/// Where the intake stands; the server owns it, the model only says which topics are clear.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
-    /// 1..=8, the phase Kompas is in now.
+    /// The first topic that is not clear yet, or 8 when all seven are.
     pub phase: u8,
-    /// Phases covered enough to move on.
+    /// Topics that are clear, in the order they became clear.
     pub done: Vec<u8>,
 }
 
@@ -395,20 +396,21 @@ impl Default for Progress {
 }
 
 impl Progress {
-    /// Moves on one phase at most per answer, never back, never past 8.
-    pub fn advance(&mut self, phase_complete: bool) {
-        if phase_complete && self.phase < PHASES {
-            if !self.done.contains(&self.phase) {
-                self.done.push(self.phase);
+    /// Adds the topics that are clear now, in any order. A topic never becomes unclear again, and
+    /// a number that is not a topic is ignored.
+    pub fn cover(&mut self, topics: impl IntoIterator<Item = u64>) {
+        for t in topics {
+            if (1..PHASES as u64).contains(&t) && !self.done.contains(&(t as u8)) {
+                self.done.push(t as u8);
             }
-            self.phase += 1;
         }
+        self.phase = (1..PHASES).find(|t| !self.done.contains(t)).unwrap_or(PHASES);
     }
-    /// The "N of 8" on her screen: phases covered so far.
+    /// How many topics are clear so far.
     pub fn covered(&self) -> usize {
         self.done.len()
     }
-    /// Phase 8 is the playback: the conversation part is complete.
+    /// All seven topics are clear: her profile can be made.
     pub fn ready_for_playback(&self) -> bool {
         self.phase == PHASES
     }
@@ -501,15 +503,19 @@ mod tests {
     }
 
     #[test]
-    fn progress_moves_one_step_and_stops_at_eight() {
+    fn topics_become_clear_in_any_order() {
         let mut g = Progress::default();
-        g.advance(false);
-        assert_eq!(g.phase, 1);
-        for _ in 0..20 {
-            g.advance(true);
-        }
-        assert_eq!(g.phase, 8);
-        assert_eq!(g.covered(), 7);
+        g.cover([]);
+        assert_eq!((g.phase, g.covered()), (1, 0));
+        // One story can make several things clear; the first one still open leads.
+        g.cover([3, 1, 4]);
+        assert_eq!((g.phase, g.covered()), (2, 3));
+        // Left out later, repeated, or not a topic: nothing changes.
+        g.cover([3, 0, 8, 99]);
+        assert_eq!((g.phase, g.covered()), (2, 3));
+        assert!(!g.ready_for_playback());
+        g.cover([7, 6, 5, 2]);
+        assert_eq!((g.phase, g.covered()), (8, 7));
         assert!(g.ready_for_playback());
         assert_eq!(phase_name(3), "Stories");
     }

@@ -16,7 +16,7 @@ use tower::ServiceExt;
 
 const ADMIN: &str = "test-admin-token-0123456789abcdef0123";
 
-/// Her answers, one per phase. Full sentences, so the voice sample can quote them.
+/// Her answers; the mock finds one more thing clear after each of the first seven. Full sentences, so the voice sample can quote them.
 const ANSWERS: [&str; 8] = [
     "I am Anna and I live in Utrecht.",
     "I worked for ten years as a programme manager at a hospital group.",
@@ -48,7 +48,7 @@ async fn mock_model() -> (String, Seen) {
                     "debrief"
                 } else if props.get("skills_reason").is_some() {
                     "fit_axes"
-                } else if props.get("phase_complete").is_some() {
+                } else if props.get("clear_topics").is_some() {
                     "kompas_turn"
                 } else if props.get("timeline").is_some() {
                     "save_stories"
@@ -75,7 +75,17 @@ To be upfront: I used an AI assistant to look for health tech companies whose go
                     "fit_axes" => json!({"skills": 0.7, "skills_reason": "Needs a programme lead (test data).",
                         "mission": 0.6, "mission_reason": "Builds care tech (test data).",
                         "anti_pref_hit": "", "working_language": "dutch"}),
-                    "kompas_turn" => json!({"message": "Tell me, what happened then?", "phase_complete": true}),
+                    // Topics become clear out of order; 8 and 0 are not topics and must be ignored.
+                    "kompas_turn" => {
+                        let said = b["messages"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|m| m["role"] == "assistant")
+                            .count();
+                        let clear: Vec<usize> = [3, 1, 2, 7, 5, 6, 4].into_iter().take(said).chain([8, 0]).collect();
+                        json!({"message": "Tell me, what happened then?", "clear_topics": clear})
+                    }
                     "save_stories" => json!({
                         "timeline": [{"role": "programme manager", "org": "hospital group", "source_ids": ["T4"]}],
                         "evidence": [{"id": "E1", "title": "Merger", "situation": "merger", "task": "keep the team",
@@ -256,11 +266,16 @@ async fn full_intake_resume_playback_approve(pool: PgPool) {
         StatusCode::CONFLICT
     );
 
-    // Seven answers walk phases 1..7; each phase is marked covered.
+    // The conversation wanders: each answer makes one more thing clear, in no fixed order.
     for (i, a) in ANSWERS.iter().take(7).enumerate() {
         let (c, v) = call(&app, "POST", "/intake/message", &h, Some(json!({"text": a}))).await;
         assert_eq!(c, StatusCode::OK, "{v}");
         assert_eq!(v["covered"], i + 1);
+        assert_eq!(v["ready"], i == 6);
+        if i == 0 {
+            assert_eq!(v["topics"][2], json!({"name": "Stories", "clear": true}));
+            assert_eq!(v["topics"][0]["clear"], false);
+        }
     }
     // Resume from a fresh app (a new phone, a restart): the conversation is all there.
     let app2 = self::app(pool.clone(), Some(url));
@@ -334,8 +349,15 @@ async fn full_intake_resume_playback_approve(pool: PgPool) {
         && r["output_config"]["format"]["schema"]["properties"]["timeline"].is_object()));
     assert!(reqs
         .iter()
-        .filter(|r| r["output_config"]["format"]["schema"]["properties"]["phase_complete"].is_object())
+        .filter(|r| r["output_config"]["format"]["schema"]["properties"]["clear_topics"].is_object())
         .all(|r| r["model"] == "claude-sonnet-5-5"));
+    // Kompas is told what is clear and what is still open, not which step it is on.
+    let told: Vec<&str> = reqs.iter().filter_map(|r| r["system"][1]["text"].as_str()).collect();
+    assert!(told[0].contains("Clear already: nothing."));
+    assert!(told
+        .iter()
+        .any(|t| t.contains("Clear already: 3 Stories.") && t.contains("discover, whenever it comes up: 1 Getting")));
+    assert!(told.iter().all(|t| !t.to_lowercase().contains("phase")));
 
     // A test account may start over.
     let (c, v) = call(&app2, "POST", "/intake/reset", &h, None).await;
@@ -574,7 +596,7 @@ async fn live_dummy(pool: PgPool) {
         assert_eq!(c, StatusCode::OK, "{nv}");
         v = nv;
     }
-    assert!(v["phase"] == 8, "reached the last phase: {}", v["phase"]);
+    assert!(v["phase"] == 8, "everything became clear: {}", v["topics"]);
     let (c, v) = call(&app, "POST", "/intake/playback", &h, None).await;
     assert_eq!(c, StatusCode::OK, "{v}");
     let (c, v) = call(&app, "POST", "/intake/pitch", &h, None).await;

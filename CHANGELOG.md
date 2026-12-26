@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A conversation, not an interview.** Kompas no longer walks through eight fixed steps with a
+  question in every message. It responds to what she says, follows her stories in any order, comes
+  back to earlier things and is honest about what it notices. The same seven things still end up in
+  her profile; the server now keeps track of which are clear, whatever the order. "Step 1 of 8" is
+  gone: she only sees what Kompas knows about her so far. A conversation that was already started
+  simply goes on.
+
 ## 0.0.8 (not released yet)
 
 - **Update report.** After its quiet update check at launch, the app tells the server which version

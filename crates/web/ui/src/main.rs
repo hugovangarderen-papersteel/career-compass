@@ -481,7 +481,7 @@ fn Kompas(set_screen: WriteSignal<Screen>) -> impl IntoView {
         };
         view! {
             <div class="kompas">
-                <Phases v=v.clone()/>
+                <TalkHead v=v.clone()/>
                 {body}
                 {move || ctx.busy.get().map(|b| view! { <p class="busy">{b}</p> })}
                 {move || ctx.error.get().map(|e| view! { <p class="error">{e}</p> })}
@@ -493,25 +493,23 @@ fn Kompas(set_screen: WriteSignal<Screen>) -> impl IntoView {
     }
 }
 
+/// The title, and below it what has come up so far: no steps, no count of what is missing.
 #[component]
-fn Phases(v: Value) -> impl IntoView {
-    let phase = v["phase"].as_u64().unwrap_or(1);
-    let covered = v["covered"].as_u64().unwrap_or(0);
-    let total = v["total"].as_u64().unwrap_or(8);
-    let approved = v["status"] == "approved";
-    let name = v["phase_name"].as_str().unwrap_or("").to_string();
+fn TalkHead(v: Value) -> impl IntoView {
+    let clear: Vec<String> = v["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["clear"] == true && v["status"] == "active")
+        .map(|t| s(&t["name"]))
+        .collect();
     view! {
-        <header class="phases">
+        <header class="talk-head">
             <h1>"Talk to Kompas"</h1>
-            <p>{format!("Step {phase} of {total} · {name}")}</p>
-            <div class="dots">
-                {(1..=total)
-                    .map(|i| {
-                        let c = if approved || i <= covered { "dot done" } else if i == phase { "dot now" } else { "dot" };
-                        view! { <span class=c></span> }
-                    })
-                    .collect_view()}
-            </div>
+            {(!clear.is_empty()).then(|| view! {
+                <p class="meta">"What Kompas knows about you so far:"</p>
+                <ul class="known">{clear.into_iter().map(|n| view! { <li>{n}</li> }).collect_view()}</ul>
+            })}
         </header>
     }
 }
@@ -520,12 +518,12 @@ fn Phases(v: Value) -> impl IntoView {
 fn Intro(ctx: Ctx) -> impl IntoView {
     view! {
         <div class="card intro">
-            <p>"Kompas asks you one short question at a time: about your work, your stories and what you are looking for. There are no right or wrong answers."</p>
-            <p>"Everything is saved after each answer. You can stop whenever you like and carry on later where you left off."</p>
+            <p>"Kompas would like to get to know you: how you work, what you love doing and what you want next. It is a conversation, not an interview. Tell it in your own way and in any order."</p>
+            <p>"Talk or type, in English or in Dutch. Everything is saved, so you can stop whenever you like and carry on another day."</p>
             <button
                 on:click=move |_| ctx.go(vec![("/intake/start", None)], THINKING)
                 disabled=move || ctx.busy.get().is_some()
-            >"Start the conversation"</button>
+            >"Start talking"</button>
         </div>
     }
 }
@@ -534,7 +532,7 @@ fn Intro(ctx: Ctx) -> impl IntoView {
 fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
     let input = RwSignal::new(String::new());
     let turns = v["turns"].as_array().cloned().unwrap_or_default();
-    let ready = v["phase"].as_u64() == Some(8);
+    let ready = v["ready"].as_bool().unwrap_or(false);
     let send = move |_| {
         let text = input.get();
         if text.trim().is_empty() {
@@ -615,7 +613,7 @@ fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
         })}
         {ready.then(|| view! {
             <div class="card ready">
-                <p>"Kompas has enough to make your profile. You can also add something first."</p>
+                <p>"Kompas has a good picture of you now. Make your profile whenever you feel like it, or just keep talking."</p>
                 <button on:click=move |_| ctx.go(
                     vec![("/intake/playback", None), ("/intake/pitch", None)],
                     "Kompas is making your profile. This takes about a minute…",
@@ -625,13 +623,13 @@ fn Chat(ctx: Ctx, v: Value) -> impl IntoView {
         <div class="composer">
             <textarea
                 rows="3"
-                placeholder="Type your answer…"
+                placeholder="Tell it in your own words…"
                 prop:value=move || input.get()
                 on:input=move |ev| input.set(event_target_value(&ev))
             ></textarea>
             <div class="row">
                 <button class="secondary" on:click=talk disabled=move || ctx.busy.get().is_some()>
-                    {move || if rec.get() { "⏹ Stop, I'm done talking" } else { "🎤 Speak your answer" }}
+                    {move || if rec.get() { "⏹ I'm done talking" } else { "🎤 Talk" }}
                 </button>
                 <button on:click=send disabled=move || ctx.busy.get().is_some() || rec.get()>"Send"</button>
             </div>
