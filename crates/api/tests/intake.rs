@@ -350,7 +350,7 @@ async fn full_intake_resume_playback_approve(pool: PgPool) {
     assert!(reqs
         .iter()
         .filter(|r| r["output_config"]["format"]["schema"]["properties"]["clear_topics"].is_object())
-        .all(|r| r["model"] == "claude-sonnet-5-5"));
+        .all(|r| r["model"] == "claude-sonnet-5-6"));
     // Kompas is told what is clear and what is still open, not which step it is on.
     let told: Vec<&str> = reqs.iter().filter_map(|r| r["system"][1]["text"].as_str()).collect();
     assert!(told[0].contains("Clear already: nothing."));

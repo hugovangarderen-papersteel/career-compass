@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// Models in use (Hugo's ruling 2026-11-24): Sonnet for the conversation and playback,
+/// Models in use (Hugo's rulings 2026-11-24 and 2026-12-26): Sonnet 5.6 for the conversation, playback and emails,
 /// Haiku only for bulk extraction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Model {
@@ -15,9 +15,9 @@ pub enum Model {
 }
 
 /// USD per million tokens: (input, 5-minute cache write, cache hit, output).
-/// Source: https://platform.claude.com/docs/en/about-claude/pricing (read 2026-11-24); cache hit
-/// = 10 % of input, as in the operator's own verified meter.
-const SONNET_PRICE: [f64; 4] = [2.0, 2.5, 0.20, 10.0];
+/// Source: https://platform.claude.com/docs/en/about-claude/pricing (Sonnet 5.6 read 2026-12-26,
+/// Haiku 2026-11-24).
+const SONNET_PRICE: [f64; 4] = [2.0, 2.5, 0.10, 10.0];
 const HAIKU_PRICE: [f64; 4] = [0.10, 0.125, 0.01, 0.50];
 /// Haiku 5.5 prompts above 100k input tokens bill at the long-context rate.
 const HAIKU_LONG_PRICE: [f64; 4] = [0.50, 0.625, 0.05, 2.50];
@@ -26,7 +26,7 @@ const HAIKU_LONG_FROM: u64 = 100_000;
 impl Model {
     pub fn id(self) -> &'static str {
         match self {
-            Model::Sonnet => "claude-sonnet-5-5",
+            Model::Sonnet => "claude-sonnet-5-6",
             Model::Haiku => "claude-haiku-5-5",
         }
     }
@@ -65,6 +65,14 @@ impl Usage {
             + self.cache_read as f64 * p[2]
             + self.output as f64 * p[3])
             / 1e6
+    }
+    fn plus(self, o: Usage) -> Usage {
+        Usage {
+            input: self.input + o.input,
+            output: self.output + o.output,
+            cache_write: self.cache_write + o.cache_write,
+            cache_read: self.cache_read + o.cache_read,
+        }
     }
     fn from_json(u: &Value) -> Usage {
         let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -154,9 +162,11 @@ impl ToolRequest {
             "max_tokens": self.max_tokens,
             "system": system,
             "messages": messages,
-            // Structured output: the 5.5 models refuse a forced tool_choice, but always answer
-            // in this schema. `tool_name` stays ours, for logs and errors.
-            // Low effort: short, conversational turns; the default thinking ate the token budget.
+            // Structured output: these models refuse a forced tool_choice. Sonnet 5.6 can still miss
+            // the schema (`schema_enforcement_failed`); `call` asks again once. `tool_name` stays
+            // ours, for logs and errors. Low effort: short, conversational turns. Sonnet 5.6 always
+            // thinks, and that counts towards max_tokens. Its thinking is never sent back, so the
+            // system text may change per turn.
             "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": strict(&self.tool_schema)}},
         })
     }
@@ -228,6 +238,9 @@ impl std::fmt::Display for LlmError {
 
 impl std::error::Error for LlmError {}
 
+/// Sonnet 5.6 gave up on fitting its answer into the schema.
+const SCHEMA_FAILED: &str = "schema_enforcement_failed";
+
 /// Pulls the forced tool's input and the usage out of a Messages API response.
 pub fn parse_response(v: &Value, tool: &str) -> Result<(Value, Usage), LlmError> {
     let usage = Usage::from_json(&v["usage"]);
@@ -236,7 +249,9 @@ pub fn parse_response(v: &Value, tool: &str) -> Result<(Value, Usage), LlmError>
     }
     v["content"]
         .as_array()
-        .and_then(|c| c.iter().find(|b| b["type"] == "text"))
+        .filter(|_| v["stop_reason"] != SCHEMA_FAILED)
+        // The last text block: an earlier one can be unfinished.
+        .and_then(|c| c.iter().rfind(|b| b["type"] == "text"))
         .and_then(|b| serde_json::from_str::<Value>(b["text"].as_str()?).ok())
         .filter(Value::is_object)
         .map(|out| (out, usage))
@@ -268,6 +283,9 @@ impl Client {
     pub async fn call(&self, req: &ToolRequest) -> Result<(Value, Usage), LlmError> {
         let body = req.body();
         let mut last = String::new();
+        let started = std::time::Instant::now();
+        // What a refused first answer cost: it is billed too.
+        let mut wasted = Usage::default();
         for attempt in 0..2 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -294,7 +312,17 @@ impl Client {
             let status = res.status();
             let v: Value = res.json().await.unwrap_or(Value::Null);
             if status.is_success() {
-                return parse_response(&v, &req.tool_name);
+                // Asked again only while there is time left inside the tunnel's limit.
+                if v["stop_reason"] == SCHEMA_FAILED && attempt == 0 && started.elapsed() < Duration::from_secs(15) {
+                    wasted = Usage::from_json(&v["usage"]);
+                    last = SCHEMA_FAILED.into();
+                    continue;
+                }
+                return match parse_response(&v, &req.tool_name) {
+                    Ok((out, u)) => Ok((out, u.plus(wasted))),
+                    Err(LlmError::BadAnswer(e, u)) => Err(LlmError::BadAnswer(e, u.plus(wasted))),
+                    e => e,
+                };
             }
             let why: String = v["error"]["message"].as_str().unwrap_or("").chars().take(300).collect();
             last = format!("{status} {} {why}", v["error"]["type"].as_str().unwrap_or(""));
@@ -302,6 +330,9 @@ impl Client {
             if !(status.as_u16() == 429 || status.is_server_error()) {
                 break;
             }
+        }
+        if wasted != Usage::default() {
+            return Err(LlmError::BadAnswer(last, wasted));
         }
         Err(LlmError::Unavailable(last))
     }
@@ -383,10 +414,48 @@ mod tests {
         let (input, u) = parse_response(&v, "t").unwrap();
         assert_eq!(input["message"], "Hi");
         assert_eq!(u.prompt_tokens(), 3010);
-        // Sonnet: 10*2 + 1000*2.5 + 2000*0.2 + 20*10 = 3120 per Mtok
-        assert!((u.cost_usd(Model::Sonnet) - 0.00312).abs() < 1e-12);
+        // Sonnet: 10*2 + 1000*2.5 + 2000*0.1 + 20*10 = 2920 per Mtok
+        assert!((u.cost_usd(Model::Sonnet) - 0.00292).abs() < 1e-12);
         let cut = json!({"stop_reason": "max_tokens", "content": [], "usage": {}});
         assert!(matches!(parse_response(&cut, "t"), Err(LlmError::BadAnswer(..))));
+        // Thinking first, then an unfinished try, then the answer: the last text counts.
+        let thought = json!({"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""},
+            {"type": "text", "text": "{\"mess"}, {"type": "text", "text": "{\"message\": \"Hi\"}"}], "usage": {}});
+        assert_eq!(parse_response(&thought, "t").unwrap().0["message"], "Hi");
+        let off = json!({"stop_reason": "schema_enforcement_failed", "usage": {},
+            "content": [{"type": "text", "text": "{\"other\": 1}"}]});
+        assert!(matches!(parse_response(&off, "t"), Err(LlmError::BadAnswer(..))));
+    }
+
+    /// Sonnet 5.6 misses the schema once: asked again, and both answers are on the bill.
+    #[tokio::test]
+    async fn asks_again_once_when_the_schema_is_missed() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            for (stop, text) in [
+                ("schema_enforcement_failed", "{}"),
+                ("end_turn", "{\"message\": \"Hi\"}"),
+            ] {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut got = vec![0u8; 65536];
+                let _ = s.read(&mut got).await.unwrap();
+                let body = json!({"stop_reason": stop, "content": [{"type": "text", "text": text}],
+                    "usage": {"input_tokens": 10, "output_tokens": 5}})
+                .to_string();
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n";
+                let msg = format!("{head}content-length: {}\r\n\r\n{body}", body.len());
+                s.write_all(msg.as_bytes()).await.unwrap();
+            }
+        });
+        let q = req(vec![Msg {
+            role: Role::User,
+            text: "a".into(),
+        }]);
+        let (v, u) = Client::new(&url, "k").call(&q).await.unwrap();
+        assert_eq!(v["message"], "Hi");
+        assert_eq!((u.input, u.output), (20, 10));
     }
 
     #[test]
