@@ -1,7 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.0.9
 
+- **A new look.** A brass ship's compass in 3D stands beside every page: it lights up as Kompas
+  gets to know her, and it flies over a 3D map of the Netherlands to each company. Larger type,
+  one clear next step per page, a calm bar on top and a "Bigger text" button. Everything beyond
+  Home and Kompas appears once her profile is approved.
+- **Her own compass.** After she approves her profile, Home shows a compass made from it: her four
+  strongest strengths at the four points and a sentence of her own engraved around the dial.
+- **Ten a week, and ten more.** The week now holds ten companies she has not seen before (was five,
+  which could repeat). "Show me 10 more" adds another ten whenever she is in the mood.
+- **A company as a story.** What they do, the people there, what they have been doing, and what is
+  good to know, each with its source. Reading a site now also picks up what it says about its team
+  as a group (average age, how long people stay). Never about one person.
+- **Her list, with her own words.** "Keep this one" puts a company on her list, where she can note
+  what she likes about it. "Write to them" goes straight from a company to its email.
+- **Emails with heart.** The first email now also says why this work matters to her, from her own
+  profile. It never brings up her age unless she asks for it.
 - **A conversation, not an interview.** Kompas no longer walks through eight fixed steps with a
   question in every message. It responds to what she says, follows her stories in any order, comes
   back to earlier things and is honest about what it notices. The same seven things still end up in
@@ -9,7 +24,7 @@
   gone: she only sees what Kompas knows about her so far. A conversation that was already started
   simply goes on.
 
-## 0.0.8 (not released yet)
+## 0.0.8
 
 - **Update report.** After its quiet update check at launch, the app tells the server which version
   it runs, whether an update was installed or failed (with the error), and whether it runs from

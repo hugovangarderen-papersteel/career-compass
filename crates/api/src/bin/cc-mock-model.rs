@@ -65,10 +65,17 @@ To be upfront: I used an AI assistant to look for health tech companies whose go
             "gap_framing": {"text": "A year caring for family (test data).", "source_ids": ["T12"]}
         })
     } else if props.get("voice_sample").is_some() {
+        // A voice sample has to be her own literal words, so it is her longest answer.
+        let msg = b["messages"][0]["content"][0]["text"].as_str().unwrap_or_default();
+        let (id, own) = msg
+            .lines()
+            .filter_map(|l| l.strip_prefix('[')?.split_once("] She: "))
+            .max_by_key(|(_, t)| t.len())
+            .unwrap_or_default();
         json!({
             "pitch": {"text": "(test data) I connect people who at first do not understand each other, and that is how I build care that works.",
                 "source_ids": ["T4", "T6"]},
-            "voice_sample": [{"text": "(test data) I let both sides finish talking first.", "source_ids": ["T4"]}]
+            "voice_sample": [{"text": own, "source_ids": [id]}]
         })
     } else if props.get("updated").is_some() {
         json!({"updated": {"gap_framing": {"text": "(test data) Changed as asked.", "source_ids": ["T2"]}}})

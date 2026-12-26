@@ -751,7 +751,7 @@ async fn company_base_seed_add_admin(pool: PgPool) {
 }
 
 /// Phase 3 end to end: locked before approval; approve -> config -> rescore (mock model, mock
-/// OSRM, a made-up home coordinate) -> a digest of 5 sourced companies; a thumb-down re-ranks
+/// OSRM, a made-up home coordinate) -> a digest of sourced companies; a thumb-down re-ranks
 /// from the axis cache without a new model call.
 #[sqlx::test(migrations = "../db/migrations")]
 async fn matching_approve_rescore_digest(pool: PgPool) {
@@ -872,8 +872,7 @@ async fn matching_approve_rescore_digest(pool: PgPool) {
     assert_eq!(v["locked"], false);
     assert_eq!(v["ranked"].as_array().unwrap().len(), 6, "{v}");
     let digest = v["digest"].as_array().unwrap().clone();
-    assert_eq!(digest.len(), 5, "{v}");
-    let mut per_sub = std::collections::HashMap::new();
+    assert_eq!(digest.len(), 6, "all six in reach, ten asked: {v}");
     for it in &digest {
         assert!(it["signal"]["source_url"].as_str().unwrap().starts_with("https://"));
         assert_ne!(it["name"], "Testco G");
@@ -890,12 +889,24 @@ async fn matching_approve_rescore_digest(pool: PgPool) {
         );
         assert_eq!(d["fit"]["axes"]["axes"].as_array().unwrap().len(), 7);
         assert_eq!(d["fit"]["travel_min"], 20);
-        *per_sub.entry(d["company"]["subsector"].to_string()).or_insert(0) += 1;
     }
-    assert!(
-        per_sub.values().all(|n| *n <= 2),
-        "at most 2 per sub-sector: {per_sub:?}"
-    );
+    // "Ten more" adds only companies she has not seen, to the same week; then there are none left.
+    sqlx::query("UPDATE digests SET items = jsonb_build_array(items -> 0, items -> 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (c, m) = call(&app, "POST", "/matching/more", &h, None).await;
+    assert_eq!((c, &m["added"]), (StatusCode::OK, &json!(4)), "{m}");
+    let (_, v) = call(&app, "GET", "/matching", &h, None).await;
+    let seen: std::collections::HashSet<String> = v["digest"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].to_string())
+        .collect();
+    assert_eq!(seen.len(), 6, "{v}");
+    let (_, m) = call(&app, "POST", "/matching/more", &h, None).await;
+    assert_eq!(m["added"], 0);
     let g: String = sqlx::query_scalar("SELECT id::text FROM companies WHERE name = 'Testco G'")
         .fetch_one(&pool)
         .await
@@ -974,6 +985,17 @@ async fn matching_approve_rescore_digest(pool: PgPool) {
         .map(|r| r["name"].as_str().unwrap())
         .collect();
     assert_eq!(mine, ["Testco G", "Testco E"]);
+    // Her own words about a company come back with her list; an empty note takes them away.
+    for (text, want) in [
+        ("Warm people (made up)", json!("Warm people (made up)")),
+        (" ", Value::Null),
+    ] {
+        let body = json!({"company_id": e, "note": text});
+        let (c, _) = call(&app, "POST", "/matching/note", &h, Some(body)).await;
+        assert_eq!(c, StatusCode::OK);
+        let (_, r) = call(&app, "GET", "/matching/ranking", &h, None).await;
+        assert_eq!(r["notes"][&e], want, "{r}");
+    }
     let (_, v) = call(&app, "POST", "/matching/grid", &h, Some(json!({"filter": {}}))).await;
     assert_eq!(v["rows"][0]["name"], "Testco G", "her ranking comes first");
     assert_eq!(v["rows"][1]["name"], "Testco E");

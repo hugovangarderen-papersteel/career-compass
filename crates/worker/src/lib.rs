@@ -19,12 +19,13 @@ const PROMPT: &str = include_str!("extract_company.md");
 const PURPOSE: &str = "enrichment";
 const MAX_ATTEMPTS: i32 = 3;
 const NOMINATIM: &str = "https://nominatim.openstreetmap.org/search";
-const FACT_FIELDS: [&str; 9] = [
+const FACT_FIELDS: [&str; 10] = [
     "legal_name",
     "kvk_number",
     "mission",
     "customer",
     "headcount",
+    "workforce",
     "address",
     "product",
     "founded",
