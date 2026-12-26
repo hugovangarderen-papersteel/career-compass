@@ -193,10 +193,11 @@ impl Worker {
     }
 
     async fn enrich(&self, id: Uuid, force: bool) -> Result<Outcome, sqlx::Error> {
-        let c = sqlx::query("SELECT name, website, city, content_hash, lat FROM companies WHERE id = $1")
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await?;
+        let c =
+            sqlx::query("SELECT name, website, city, content_hash, lat, country, in_nl FROM companies WHERE id = $1")
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await?;
         let (name, website): (String, String) = (c.get("name"), c.get("website"));
         let Ok(home) = Url::parse(&website) else {
             return Ok(Outcome::Fail("bad website".into()));
@@ -392,8 +393,9 @@ impl Worker {
 
         // 5. Where it is: OpenStreetMap's Nominatim, once.
         if c.get::<Option<f64>, _>("lat").is_none() {
-            let city: Option<String> = c.get("city");
-            if let Some(q) = field("address").or(city.map(|c| format!("{c}, Netherlands"))) {
+            let country: Option<String> = c.get("country");
+            let abroad = country.is_some_and(|c| c != "NL");
+            if let Some(q) = geo_query(c.get("in_nl"), abroad, c.get("city"), field("address")) {
                 self.geocode(id, &q).await?;
             }
         }
@@ -426,6 +428,17 @@ impl Worker {
                 .await?;
         }
         Ok(())
+    }
+}
+
+/// What to look up for the map. No confirmed place in the Netherlands: nothing. A foreign
+/// company: its Dutch city, because the address on its site is often the head office.
+fn geo_query(in_nl: bool, abroad: bool, city: Option<String>, address: Option<String>) -> Option<String> {
+    let city = city.map(|c| format!("{c}, Netherlands"));
+    match (in_nl, abroad) {
+        (false, _) => None,
+        (true, true) => city,
+        (true, false) => address.or(city),
     }
 }
 
@@ -599,6 +612,21 @@ fn norm_date(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_dutch_place_is_looked_up() {
+        let s = |x: &str| Some(x.to_string());
+        assert_eq!(
+            geo_query(true, false, s("Testdorp"), s("Laan 1, Testdorp")),
+            s("Laan 1, Testdorp")
+        );
+        assert_eq!(
+            geo_query(true, true, s("Testdorp"), s("Hauptweg 1")),
+            s("Testdorp, Netherlands")
+        );
+        assert_eq!(geo_query(false, true, s("Bergstadt"), s("Hauptweg 1")), None);
+        assert_eq!(geo_query(true, true, None, s("Hauptweg 1")), None);
+    }
 
     #[test]
     fn sift_keeps_only_what_the_page_says() {

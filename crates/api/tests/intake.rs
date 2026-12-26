@@ -750,6 +750,67 @@ async fn company_base_seed_add_admin(pool: PgPool) {
     assert_eq!(jobs, 2);
 }
 
+/// The seed keeps where a company is from and its dated sign, which counts for why-now; the
+/// sign also reaches a company that was already in the base.
+#[sqlx::test(migrations = "../db/migrations")]
+async fn seed_keeps_country_and_sign(pool: PgPool) {
+    let head = "name,website,city,reach,country,expansion_kind,expansion_sign,expansion_date,expansion_source_url\n";
+    let first = format!(
+        "{head}Testco,https://testco.example,Testdorp,in,NL,,,,\n\
+         Alpco,https://alpco.example,Bergstadt,,CH,new_country,Opens in the Netherlands,2026-08,https://news.example/alpco\n\
+         Nordco,https://nordco.example,Testdorp,in,se,acquisition,Bought a Dutch maker,2026,https://news.example/nordco\n\
+         Vagueco,https://vagueco.example,,,US,,Soon,next spring,https://news.example/vagueco\n"
+    );
+    assert_eq!(cc_db::import_seed(&pool, &first).await.unwrap(), (4, 0, 0));
+    let again = format!(
+        "{head}Testco,https://testco.example,,,NL,funding,Raised money,2026-05-12,https://news.example/testco\n"
+    );
+    for _ in 0..2 {
+        assert_eq!(cc_db::import_seed(&pool, &again).await.unwrap(), (0, 1, 0));
+    }
+
+    let places: Vec<(String, Option<String>, bool)> =
+        sqlx::query_as("SELECT name, country, in_nl FROM companies ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let place = |n: &str, c: &str, nl| (n.to_string(), Some(c.to_string()), nl);
+    assert_eq!(
+        places,
+        [
+            place("Alpco", "CH", false),
+            place("Nordco", "SE", true),
+            place("Testco", "NL", true),
+            place("Vagueco", "US", false)
+        ]
+    );
+    let signs: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT c.name, e.kind, s.kind, s.dated, s.source_url FROM signals s JOIN companies c ON c.id = s.company_id \
+         JOIN company_events e ON e.id = s.event_id ORDER BY c.name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let sign = |n: &str, e: &str, k: &str, d: &str, u: &str| {
+        (
+            n.to_string(),
+            e.to_string(),
+            k.to_string(),
+            d.to_string(),
+            format!("https://news.example/{u}"),
+        )
+    };
+    assert_eq!(
+        signs,
+        [
+            sign("Alpco", "new_country", "new_country", "2026-08", "alpco"),
+            sign("Nordco", "acquisition", "expansion", "2026", "nordco"),
+            sign("Testco", "funding", "funding", "2026-05-12", "testco")
+        ],
+        "a sign without a usable date is not kept"
+    );
+}
+
 /// Phase 3 end to end: locked before approval; approve -> config -> rescore (mock model, mock
 /// OSRM, a made-up home coordinate) -> a digest of sourced companies; a thumb-down re-ranks
 /// from the axis cache without a new model call.

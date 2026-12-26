@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The seed list keeps the news.** Importing companies now also stores where each one is from and
+  its dated sign (new owner, new funding, a hospital contract), with the source. The sign counts
+  for "why now". A foreign company without a Dutch address gets no point on the map. Server only.
+
 ## 0.0.9
 
 - **A new look.** A brass ship's compass in 3D stands beside every page: it lights up as Kompas

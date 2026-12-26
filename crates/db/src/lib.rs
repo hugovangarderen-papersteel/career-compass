@@ -717,7 +717,9 @@ pub async fn enqueue_enrich(pool: &PgPool, id: Uuid, force: bool) -> Result<(), 
 
 /// Loads the researched seed CSV (the header row names the columns). Its evidence becomes
 /// `seed` facts, each with the source URL the research gave; a row without a usable site is
-/// skipped. Returns (added, already known, skipped).
+/// skipped. Its dated sign (`expansion_*`) becomes an event and a why-now signal, also for a
+/// company already known. A foreign company with an empty `reach` has no place here yet.
+/// Returns (added, already known, skipped).
 pub async fn import_seed(pool: &PgPool, csv: &str) -> Result<(usize, usize, usize), Error> {
     let rows = cc_core::company::parse_csv(csv);
     let Some((head, rows)) = rows.split_first() else {
@@ -738,12 +740,29 @@ pub async fn import_seed(pool: &PgPool, csv: &str) -> Result<(usize, usize, usiz
             continue;
         };
         let (id, new) = add_company(pool, &name, &site, None).await?;
+        let opt = |s: String| (!s.is_empty()).then_some(s);
+        seed_sign(
+            pool,
+            id,
+            &col(r, "expansion_kind"),
+            &col(r, "expansion_date"),
+            &col(r, "expansion_sign"),
+            &col(r, "expansion_source_url"),
+        )
+        .await?;
         if !new {
             known += 1;
             continue;
         }
         added += 1;
-        let opt = |s: String| (!s.is_empty()).then_some(s);
+        let country = opt(col(r, "country").to_uppercase());
+        let in_nl = country.as_deref().is_none_or(|c| c == "NL") || !col(r, "reach").is_empty();
+        sqlx::query("UPDATE companies SET country = $2, in_nl = $3 WHERE id = $1")
+            .bind(id)
+            .bind(country)
+            .bind(in_nl)
+            .execute(pool)
+            .await?;
         sqlx::query("UPDATE companies SET city = $2, subsector = $3, stage = $4 WHERE id = $1")
             .bind(id)
             .bind(opt(col(r, "city")))
@@ -797,6 +816,45 @@ pub async fn import_seed(pool: &PgPool, csv: &str) -> Result<(usize, usize, usiz
         }
     }
     Ok((added, known, skipped))
+}
+
+/// One sign from the seed list, as a timeline event plus the signal it stands for. Without a
+/// text, a source or a usable date there is nothing to keep; a second import changes nothing.
+async fn seed_sign(pool: &PgPool, id: Uuid, kind: &str, date: &str, sign: &str, url: &str) -> Result<(), Error> {
+    if sign.is_empty() || !url.starts_with("http") || !cc_core::company::is_event_date(date) {
+        return Ok(());
+    }
+    let kind = if kind.is_empty() { "expansion" } else { kind };
+    let mut tx = pool.begin().await?;
+    let event: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO company_events (id, company_id, date, kind, title, source_url, snippet) \
+         VALUES ($1, $2, $3, $4, $5, $6, $5) ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(id)
+    .bind(date)
+    .bind(kind)
+    .bind(sign)
+    .bind(url)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(event) = event {
+        sqlx::query(
+            "INSERT INTO signals (id, company_id, kind, dated, detail, source_url, event_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(id)
+        .bind(cc_core::company::sign_signal(kind, sign))
+        .bind(date)
+        .bind(sign)
+        .bind(url)
+        .bind(event)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// The admin list: one object per company with its counts.
