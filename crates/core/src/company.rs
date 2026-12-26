@@ -4,7 +4,7 @@
 use chrono::NaiveDate;
 
 /// The why-now signal kinds (plan Phase 2).
-pub const SIGNAL_KINDS: [&str; 7] = [
+pub const SIGNAL_KINDS: [&str; 8] = [
     "funding",
     "regulatory",
     "big_contract",
@@ -12,6 +12,7 @@ pub const SIGNAL_KINDS: [&str; 7] = [
     "new_country",
     "ops_roles",
     "headcount_growth",
+    "expansion",
 ];
 
 /// Half-life of a signal's strength, and the age after which it counts for nothing.
@@ -27,7 +28,7 @@ pub fn weight(kind: &str) -> f64 {
         "funding" => 1.0,
         "regulatory" => 0.9,
         "big_contract" | "new_country" | "ops_roles" => 0.8,
-        "new_leader" | "headcount_growth" => 0.7,
+        "new_leader" | "headcount_growth" | "expansion" => 0.7,
         _ => 0.0,
     }
 }
@@ -74,6 +75,17 @@ pub fn event_signal(kind: &str, title: &str) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// The signal a researched sign on the seed list stands for: its own kind's if there is one,
+/// else a plain `expansion` (a new owner, a bigger site, a product now in use).
+pub fn sign_signal(kind: &str, title: &str) -> &'static str {
+    event_signal(kind, title).unwrap_or("expansion")
+}
+
+/// A date the timeline accepts: YYYY, YYYY-MM or YYYY-MM-DD, and a real day.
+pub fn is_event_date(s: &str) -> bool {
+    matches!(s.len(), 4 | 7 | 10) && parse_date(s).is_some()
 }
 
 /// Role words on a careers page that say "they are building operations".
@@ -200,6 +212,12 @@ mod tests {
         assert!(parse_date("25-03").is_none() && parse_date("2025-13").is_none());
         assert_eq!(event_signal("leadership", "Jan Smit joins as CEO"), Some("new_leader"));
         assert_eq!(event_signal("leadership", "New head of procurement"), None);
+        assert_eq!(sign_signal("contract", "A hospital signed"), "big_contract");
+        assert_eq!(sign_signal("acquisition", "A new owner"), "expansion");
+        assert!(["2026", "2026-04", "2026-04-15"].iter().all(|s| is_event_date(s)));
+        assert!(["", "26", "2026-4", "2026-02-30", "spring 2026"]
+            .iter()
+            .all(|s| !is_event_date(s)));
         assert_eq!(event_signal("contract", "Five-year deal"), Some("big_contract"));
         assert_eq!(event_signal("award", "Best place to work"), None);
     }
