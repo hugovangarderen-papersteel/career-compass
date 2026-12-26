@@ -317,7 +317,7 @@ try {
     canvas.style.transform = narrow ? `translateY(${-Math.min(scrollY * .35, 160)}px)` : '';
     gl.render(scene, cam);
 
-    words.forEach((b, i) => { const q = i * TAU / 4; V.set(Math.sin(q) * 2.5, .5, -Math.cos(q) * 2.5).applyMatrix4(ship.matrixWorld).project(cam); const w = b.offsetWidth, h = b.offsetHeight; b.style.transform = `translate(${Math.max(8, Math.min(W - w - 8, (V.x * .5 + .5) * W - w / 2))}px,${Math.max((-V.y * .5 + .5) * H - h / 2, document.querySelector('.bar')?.offsetHeight + 8 || 8) - (narrow ? Math.min(scrollY * .35, 160) : 0)}px)`; b.style.visibility = narrow && scrollY > 120 ? 'hidden' : ''; });
+    words.forEach((b, i) => { const q = i * TAU / 4; V.set(Math.sin(q) * 2.5, .5, -Math.cos(q) * 2.5).applyMatrix4(ship.matrixWorld).project(cam); const w = b.offsetWidth, h = b.offsetHeight; b.style.transform = `translate(${Math.max(8, Math.min(W - w - 8, (V.x * .5 + .5) * W - w / 2))}px,${Math.max((-V.y * .5 + .5) * H - h / 2, document.querySelector('.bar')?.offsetHeight + 8 || 8) - (narrow ? Math.min(scrollY * .35, 160) : 0)}px)`; b.style.visibility = narrow && (scrollY > 120 || document.querySelector('.bar')?.offsetHeight > 120) ? 'hidden' : ''; });
     arms.forEach((a, i) => { const k = S.view === 'mine' && S.mine?.words?.[i] ? .62 + .1 * S.mine.words[i].rank : 1; a.forEach(o => { o.scale.z += (k - o.scale.z) * (dt ? e : 1); }); });
     if (S.view === 'companies') lights.forEach((l, i) => {
       l.ball.getWorldPosition(V).project(cam); const b = pins[i], w = b.offsetWidth, x = (V.x * .5 + .5) * W, y = (-V.y * .5 + .5) * H - (narrow ? Math.min(scrollY * .35, 160) : 0);
